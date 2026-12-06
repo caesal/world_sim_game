@@ -8,6 +8,7 @@
 #include "render/panel_country_diplomacy_hits.h"
 #include "render/panel_country_events.h"
 #include "ui/color_picker.h"
+#include "ui/ui_country_target.h"
 #include "ui/ui_types.h"
 
 static int snapshot_civ_alive_id(int civ_id) {
@@ -55,6 +56,26 @@ static void open_civ_color_picker(void) {
     render_snapshot_release(snapshot);
 }
 
+int ui_country_target_active(void) {
+    return 0;
+}
+
+UiCountryTargetView ui_country_target_view(void) {
+    UiCountryTargetView view = {0};
+    view.mode = UI_COUNTRY_TARGET_NONE;
+    view.source_civ = -1;
+    view.alliance_id = -1;
+    view.mouse_x = -1;
+    view.mouse_y = -1;
+    return view;
+}
+
+int ui_country_target_is_mode_active(UiCountryTargetMode mode, int alliance_id) {
+    (void)mode;
+    (void)alliance_id;
+    return 0;
+}
+
 int sdl_country_panel_click(RECT client, int x, int y) {
     int hit;
     if (side_panel_collapsed || panel_tab != PANEL_COUNTRY || x < client.right - side_panel_w) return 0;
@@ -94,9 +115,15 @@ int sdl_country_panel_click(RECT client, int x, int y) {
         return 1;
     }
     if (hit == COUNTRY_PANEL_HIT_VASSAL_ACTION) {
-        int vassal_id = country_panel_vassal_action_target(client, x, y);
+        CountryVassalActionHit action = country_panel_vassal_action_target(client, x, y);
         game_pause_for_modal_or_action();
-        if (vassal_id >= 0) game_request_release_vassal(vassal_id);
+        if (action.action == COUNTRY_VASSAL_ACTION_SELECT &&
+            snapshot_civ_alive_id(action.vassal_id)) {
+            select_civ_list(action.vassal_id, 1);
+        } else if (action.action == COUNTRY_VASSAL_ACTION_RELEASE &&
+                   action.vassal_id >= 0) {
+            game_request_release_vassal(action.vassal_id);
+        }
         return 1;
     }
     if (hit == COUNTRY_PANEL_HIT_COLOR) {
@@ -119,7 +146,7 @@ int sdl_country_panel_click(RECT client, int x, int y) {
         return 1;
     }
     if (hit <= COUNTRY_PANEL_HIT_DIPLOMACY_VIEW_BASE &&
-        hit >= COUNTRY_PANEL_HIT_DIPLOMACY_VIEW_BASE - DIPLOMACY_VIEW_OTHER) {
+        hit > COUNTRY_PANEL_HIT_DIPLOMACY_VIEW_BASE - DIPLOMACY_VIEW_COUNT) {
         country_diplomacy_view = COUNTRY_PANEL_HIT_DIPLOMACY_VIEW_BASE - hit;
         country_detail_scroll_offsets[COUNTRY_DETAIL_DIPLOMACY] = 0;
         return 1;

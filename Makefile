@@ -12,8 +12,32 @@ DEFAULT_TARGET ?= $(if $(filter Windows_NT,$(OS)),legacy,sdl)
 RESOURCE_SCRIPT := src/world_sim.rc
 RESOURCE_OBJECT := build/world_sim_resource.o
 
+ifeq ($(shell uname -s 2>/dev/null),Darwin)
+SDL_LDFLAGS += -framework ImageIO -framework CoreGraphics -framework CoreFoundation
+endif
+
 SOURCES := \
 	src/main.c \
+	src/platform/platform_resource.c \
+	src/platform/platform_image.c \
+	src/platform/sdl_asset_probe.c \
+	src/platform/sdl_render_map_texture.c \
+	src/platform/sdl_worldgen_interaction_probe.c \
+	src/platform/sdl_worldgen_interaction_probe_corrections.c \
+	src/platform/sdl_worldgen_interaction_probe_followup.c \
+	src/platform/sdl_worldgen_interaction_probe_render_followup.c \
+	src/platform/sdl_worldgen_interaction_probe_events.c \
+	src/platform/sdl_worldgen_interaction_probe_runtime.c \
+	src/platform/sdl_worldgen_interaction_probe_targets.c \
+	src/platform/sdl_worldgen_probe_harness.c \
+	src/platform/sdl_utf8_edit.c \
+	src/platform/sdl_single_line_editor.c \
+	src/platform/sdl_worldgen_civ_form.c \
+	src/platform/sdl_worldgen_focus.c \
+	src/platform/sdl_worldgen_form_edit.c \
+	src/platform/sdl_worldgen_form_render.c \
+	src/platform/sdl_worldgen_input.c \
+	src/platform/sdl_worldgen_progress_host.c \
 	src/game/game.c \
 	src/game/game_loop.c \
 	src/game/game_player_actions.c \
@@ -358,6 +382,7 @@ SOURCES := \
 	src/render/render_world_static_prewarm.c \
 	src/render/render_ocean_assets.c \
 	src/render/worldgen_ui_assets.c \
+	src/render/worldgen_ui_assets_apple.c \
 	src/render/worldgen_ui_surface_cache.c \
 	src/render/panel_worldgen_controls.c \
 	src/render/render_ocean_decoration_rules.c \
@@ -499,9 +524,12 @@ SOURCES := \
 	src/ui/ui_pressed_state.c \
 	src/ui/ui_wheel.c \
 	src/ui/ui_worldgen_config_adapter.c \
+	src/ui/ui_worldgen_civ_random.c \
 	src/ui/ui_worldgen_command.c \
+	src/ui/ui_worldgen_command_core.c \
 	src/ui/ui_worldgen_control_state.c \
 	src/ui/ui_worldgen_input.c \
+	src/ui/ui_worldgen_interaction.c \
 	src/ui/ui_worldgen_panel_layout.c \
 	src/ui/ui_worldgen_random.c \
 	src/ui/ui_worldgen_view.c \
@@ -523,21 +551,47 @@ SOURCES := \
 	src/ui/ui_snapshot_read.c \
 		src/ui/ui.c
 
-SDL_SHARED_SOURCES := $(filter-out \
+SDL_MODEL_CANDIDATES := $(filter-out \
 	src/main.c \
 	src/game/game.c \
-	src/game/%_probe.c \
-	src/game/%_probe_%.c \
 	src/game/game_presentation_%.c \
-	src/game/game_worldgen_climate_calibration_worker.c \
-	src/ui/ui.c \
-	src/ui/ui_forms.c \
-	src/ui/ui_shortcuts.c \
-	src/ui/ui_worldgen_legacy_forms.c \
-	src/render/render.c \
-	src/render/render_world_static_prewarm.c \
-	src/render/render_world_physical_prewarm.c, \
+	src/game/game_worldgen_climate_calibration_%.c \
+	src/io/map_save%.c \
+	src/ui/%.c \
+	src/render/%.c, \
 	$(SOURCES))
+SDL_MODEL_SOURCES := $(foreach src,$(SDL_MODEL_CANDIDATES),$(if $(findstring probe,$(src)),,$(src)))
+
+SDL_RENDER_SOURCES := $(filter-out src/render/render.c,$(filter src/render/%.c,$(SOURCES)))
+
+SDL_UI_SOURCES := \
+	src/ui/ui_clay_theme.c \
+	src/ui/ui_clay_primitives.c \
+	src/ui/ui_clay_widgets.c \
+	src/ui/ui_theme.c \
+	src/ui/ui_widgets.c \
+	src/ui/color_picker.c \
+	src/ui/pause_menu.c \
+	src/ui/ui_invalidation.c \
+	src/ui/ui_notifications.c \
+	src/ui/ui_pressed_state.c \
+	src/ui/ui_plague_fog.c \
+	src/ui/ui_plague_panel.c \
+	src/ui/ui_plague_panel_layout.c \
+	src/ui/ui_plague_probability.c \
+	src/ui/ui_state.c \
+	src/ui/ui_layout.c \
+	src/ui/ui_map_legend_layout.c \
+	src/ui/ui_worldgen_config_adapter.c \
+	src/ui/ui_worldgen_civ_random.c \
+	src/ui/ui_worldgen_command_core.c \
+	src/ui/ui_worldgen_control_state.c \
+	src/ui/ui_worldgen_interaction.c \
+	src/ui/ui_worldgen_layout.c \
+	src/ui/ui_worldgen_panel_layout.c \
+	src/ui/ui_worldgen_random.c \
+	src/ui/ui_worldgen_view.c \
+	src/ui/world_announcement_queue.c
 
 SDL_SOURCES := \
 	src/main_sdl.c \
@@ -545,17 +599,27 @@ SDL_SOURCES := \
 	src/game/game_country_actions.c \
 	src/game/game_setup_actions.c \
 	src/platform/sdl_app.c \
+	src/platform/sdl_asset_probe.c \
+	src/platform/sdl_worldgen_interaction_probe.c \
+	src/platform/sdl_worldgen_interaction_probe_corrections.c \
+	src/platform/sdl_worldgen_interaction_probe_followup.c \
+	src/platform/sdl_worldgen_interaction_probe_render_followup.c \
+	src/platform/sdl_worldgen_interaction_probe_events.c \
+	src/platform/sdl_worldgen_interaction_probe_runtime.c \
+	src/platform/sdl_worldgen_interaction_probe_targets.c \
+	src/platform/sdl_worldgen_probe_harness.c \
 	src/platform/sdl_country_input.c \
 	src/platform/sdl_gdi_compat.c \
 	src/platform/sdl_gdi_text.c \
 	src/platform/sdl_input.c \
 	src/platform/sdl_render.c \
 	src/platform/sdl_render_ui.c \
-	src/platform/sdl_render_world_static_prewarm.c \
 	src/platform/sdl_text.c \
 	src/platform/sdl_world.c \
 	src/platform/sdl_worldgen_form.c \
-	$(SDL_SHARED_SOURCES)
+	$(SDL_MODEL_SOURCES) \
+	$(SDL_RENDER_SOURCES) \
+	$(SDL_UI_SOURCES)
 
 .PHONY: all legacy sdl sdl-windows mac-app clean check-text
 

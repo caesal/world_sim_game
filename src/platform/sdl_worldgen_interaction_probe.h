@@ -1,0 +1,6 @@
+#ifndef WORLD_SIM_PLATFORM_SDL_WORLDGEN_INTERACTION_PROBE_H
+#define WORLD_SIM_PLATFORM_SDL_WORLDGEN_INTERACTION_PROBE_H
+
+int sdl_worldgen_interaction_probe_run(void);
+
+#endif

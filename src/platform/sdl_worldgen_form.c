@@ -1,89 +1,132 @@
 #include "platform/sdl_worldgen_form.h"
 
 #include "core/game_state.h"
-#include "data/country_names.h"
-#include "game/game.h"
-#include "platform/sdl_ui_common.h"
-#include "ui/ui_l10n.h"
+#include "platform/sdl_worldgen_civ_form.h"
+#include "platform/sdl_worldgen_form_internal.h"
+#include "ui/ui_worldgen_interaction.h"
+#include "ui/ui_worldgen_view.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-typedef enum {
-    SDL_FORM_NONE = -1,
-    SDL_FORM_INITIAL = 0,
-    SDL_FORM_NAME,
-    SDL_FORM_SYMBOL,
-    SDL_FORM_METRIC_BASE
-} SdlWorldgenField;
+typedef struct {
+    int terrain_revision;
+    int world_generated;
+    int slot;
+    int uid;
+} CivDraftOwner;
 
-static int active_field = SDL_FORM_NONE;
-static int replace_on_next_text = 0;
-static int synced_civ_id = -2;
-static char initial_text[8];
+static CivDraftOwner synced_owner = {.slot = -2};
+static int randomized_preview;
+static Color32 preview_before_random;
+static int preview_index_before_random;
+static char initial_text[4];
+static char region_custom_text[4];
 static char name_text[NAME_LEN];
 static char symbol_text[8];
-static char metric_text[WORLDGEN_CORE_METRIC_COUNT][4];
+static char metric_text[WORLDGEN_CORE_METRIC_COUNT][3];
 
-static int field_is_metric(int field) {
+static int field_is_metric(SdlWorldgenField field) {
     return field >= SDL_FORM_METRIC_BASE &&
            field < SDL_FORM_METRIC_BASE + WORLDGEN_CORE_METRIC_COUNT;
 }
 
-static void write_int_text(char *buffer, int buffer_size, int value) {
-    snprintf(buffer, (size_t)buffer_size, "%d", value);
+static void write_int_text(char *buffer, size_t capacity, int value) {
+    snprintf(buffer, capacity, "%d", value);
 }
 
-static void set_defaults(void) {
-    int i;
-    write_int_text(initial_text, sizeof(initial_text), initial_civ_count);
+static void set_civ_defaults(void) {
+    int index;
     snprintf(name_text, sizeof(name_text), "%s", "New Realm");
     snprintf(symbol_text, sizeof(symbol_text), "%s", "N");
-    for (i = 0; i < WORLDGEN_CORE_METRIC_COUNT; i++) write_int_text(metric_text[i], sizeof(metric_text[i]), 5);
+    for (index = 0; index < WORLDGEN_CORE_METRIC_COUNT; index++)
+        write_int_text(metric_text[index], sizeof(metric_text[index]), 5);
+}
+
+static void discard_random_preview(void) {
+    if (!randomized_preview) return;
+    selected_civ_color = preview_before_random;
+    selected_civ_color_index = preview_index_before_random;
+    randomized_preview = 0;
+}
+
+void sdl_worldgen_form_reset_civ_draft(void) {
+    discard_random_preview();
+    synced_owner.slot = -2;
+    set_civ_defaults();
 }
 
 void sdl_worldgen_form_init(void) {
-    active_field = SDL_FORM_NONE;
-    replace_on_next_text = 0;
-    synced_civ_id = -2;
-    set_defaults();
+    write_int_text(initial_text, sizeof(initial_text),
+        ui_worldgen_config_get_field(UI_WORLDGEN_FIELD_INITIAL_CIV_COUNT));
+    write_int_text(region_custom_text, sizeof(region_custom_text),
+        ui_worldgen_config_get_field(UI_WORLDGEN_FIELD_REGION_SIZE));
+    sdl_worldgen_form_reset_civ_draft();
+    sdl_worldgen_form_editor_init();
 }
 
-static char *field_buffer(int field, int *max_bytes, int *numeric_only) {
-    if (max_bytes) *max_bytes = 0;
+char *sdl_worldgen_form_model_buffer(
+    SdlWorldgenField field, size_t *capacity,
+    int *numeric_only, int *symbol_only) {
+    if (capacity) *capacity = 0;
     if (numeric_only) *numeric_only = 0;
+    if (symbol_only) *symbol_only = 0;
     if (field == SDL_FORM_INITIAL) {
-        if (max_bytes) *max_bytes = (int)sizeof(initial_text);
+        if (capacity) *capacity = sizeof(initial_text);
         if (numeric_only) *numeric_only = 1;
         return initial_text;
     }
+    if (field == SDL_FORM_REGION_CUSTOM) {
+        if (capacity) *capacity = sizeof(region_custom_text);
+        if (numeric_only) *numeric_only = 1;
+        return region_custom_text;
+    }
     if (field == SDL_FORM_NAME) {
-        if (max_bytes) *max_bytes = (int)sizeof(name_text);
+        if (capacity) *capacity = sizeof(name_text);
         return name_text;
     }
     if (field == SDL_FORM_SYMBOL) {
-        if (max_bytes) *max_bytes = 2;
+        if (capacity) *capacity = 2;
+        if (symbol_only) *symbol_only = 1;
         return symbol_text;
     }
     if (field_is_metric(field)) {
-        if (max_bytes) *max_bytes = (int)sizeof(metric_text[0]);
+        if (capacity) *capacity = sizeof(metric_text[0]);
         if (numeric_only) *numeric_only = 1;
         return metric_text[field - SDL_FORM_METRIC_BASE];
     }
     return NULL;
 }
 
-static int read_int_field(char *buffer, int fallback, int min_value, int max_value) {
+static int read_int_field(const char *buffer, int fallback,
+                          int min_value, int max_value) {
     char *end = NULL;
-    long value = strtol(buffer, &end, 10);
-    int normalized = end == buffer ? fallback : (int)value;
-    return clamp(normalized, min_value, max_value);
+    long value;
+    if (!buffer || !buffer[0]) return fallback;
+    errno = 0;
+    value = strtol(buffer, &end, 10);
+    if (errno == ERANGE || end == buffer || *end != '\0') return fallback;
+    if (value < min_value) return min_value;
+    if (value > max_value) return max_value;
+    return (int)value;
 }
 
 void sdl_worldgen_form_apply_initial_count(void) {
-    initial_civ_count = read_int_field(initial_text, initial_civ_count, 0, MAX_CIVS);
-    write_int_text(initial_text, sizeof(initial_text), initial_civ_count);
+    int fallback = ui_worldgen_config_get_field(
+        UI_WORLDGEN_FIELD_INITIAL_CIV_COUNT);
+    int value = read_int_field(initial_text, fallback, 0, MAX_CIVS);
+    ui_worldgen_control_state_set_field(
+        UI_WORLDGEN_FIELD_INITIAL_CIV_COUNT, value);
+    write_int_text(initial_text, sizeof(initial_text), value);
+}
+
+static void apply_region_custom(void) {
+    int fallback = ui_worldgen_config_get_field(UI_WORLDGEN_FIELD_REGION_SIZE);
+    int value = read_int_field(region_custom_text, fallback, 0, 100);
+    ui_worldgen_control_state_set_region_custom_value(value);
+    write_int_text(region_custom_text, sizeof(region_custom_text), value);
 }
 
 static int metric_value(int index, int fallback) {
@@ -92,82 +135,81 @@ static int metric_value(int index, int fallback) {
     return value;
 }
 
-static void normalize_active_field(void) {
-    if (active_field == SDL_FORM_INITIAL) sdl_worldgen_form_apply_initial_count();
-    else if (field_is_metric(active_field)) {
-        int idx = active_field - SDL_FORM_METRIC_BASE;
-        (void)metric_value(idx, 5);
-    }
+void sdl_worldgen_form_model_normalize(SdlWorldgenField field) {
+    if (field == SDL_FORM_INITIAL) sdl_worldgen_form_apply_initial_count();
+    else if (field == SDL_FORM_REGION_CUSTOM) apply_region_custom();
+    else if (field_is_metric(field))
+        (void)metric_value(field - SDL_FORM_METRIC_BASE, 5);
 }
 
-static void activate_field(int field) {
-    active_field = field;
-    replace_on_next_text = 1;
+void sdl_worldgen_form_model_update_live(SdlWorldgenField field) {
+    char *end = NULL;
+    long value;
+    if (field != SDL_FORM_INITIAL || !initial_text[0]) return;
+    errno = 0;
+    value = strtol(initial_text, &end, 10);
+    if (errno == ERANGE || end == initial_text || *end != '\0') return;
+    if (value >= 0 && value <= MAX_CIVS)
+        ui_worldgen_control_state_set_field(
+            UI_WORLDGEN_FIELD_INITIAL_CIV_COUNT, (int)value);
 }
 
 static void normalize_all(void) {
-    int i;
+    int index;
     sdl_worldgen_form_apply_initial_count();
-    for (i = 0; i < WORLDGEN_CORE_METRIC_COUNT; i++) (void)metric_value(i, 5);
+    if (ui_worldgen_control_state_get()->region_category ==
+        UI_WORLDGEN_REGION_CUSTOM) apply_region_custom();
+    for (index = 0; index < WORLDGEN_CORE_METRIC_COUNT; index++)
+        (void)metric_value(index, 5);
     if (!name_text[0]) snprintf(name_text, sizeof(name_text), "%s", "New Realm");
-    if (!symbol_text[0]) snprintf(symbol_text, sizeof(symbol_text), "%c", (char)('A' + civ_count % 26));
-}
-
-static int selected_edit_civ_id(void) {
-    if (selected_civ >= 0 && selected_civ < civ_count) return selected_civ;
-    return -1;
+    if (!symbol_text[0])
+        snprintf(symbol_text, sizeof(symbol_text), "%c",
+                 (char)('A' + civ_count % 26));
 }
 
 static int add_or_apply(int apply) {
-    int civ_id;
+    int metrics[WORLDGEN_CORE_METRIC_COUNT];
+    int index;
+    if (randomized_preview) {
+        const RenderSnapshot *snapshot = render_snapshot_acquire();
+        sdl_worldgen_form_sync_selected(snapshot);
+        render_snapshot_release(snapshot);
+    }
     normalize_all();
-    if (apply) {
-        civ_id = selected_edit_civ_id();
-        if (civ_id < 0) return 0;
-        if (!game_request_edit_selected_civilization(name_text, symbol_text[0],
-                metric_value(WORLDGEN_METRIC_MILITARY, 5),
-                metric_value(WORLDGEN_METRIC_LOGISTICS, 5),
-                metric_value(WORLDGEN_METRIC_GOVERNANCE, 5),
-                metric_value(WORLDGEN_METRIC_COHESION, 5),
-                metric_value(WORLDGEN_METRIC_PRODUCTION, 5),
-                metric_value(WORLDGEN_METRIC_COMMERCE, 5),
-                metric_value(WORLDGEN_METRIC_INNOVATION, 5))) return 0;
-        if (selected_civ_color_index >= 0) {
-            game_request_set_civilization_color_exact(selected_civ, selected_civ_color);
-        }
-        synced_civ_id = -2;
-        return 1;
-    }
-    civ_id = game_request_add_civilization_from_selection(name_text, symbol_text[0],
-            metric_value(WORLDGEN_METRIC_MILITARY, 5),
-            metric_value(WORLDGEN_METRIC_LOGISTICS, 5),
-            metric_value(WORLDGEN_METRIC_GOVERNANCE, 5),
-            metric_value(WORLDGEN_METRIC_COHESION, 5),
-            metric_value(WORLDGEN_METRIC_PRODUCTION, 5),
-            metric_value(WORLDGEN_METRIC_COMMERCE, 5),
-            metric_value(WORLDGEN_METRIC_INNOVATION, 5));
-    if (civ_id >= 0 && selected_civ_color_index >= 0) {
-        game_request_set_civilization_color_exact(civ_id, selected_civ_color);
-    }
-    synced_civ_id = -2;
-    return civ_id >= 0;
+    for (index = 0; index < WORLDGEN_CORE_METRIC_COUNT; index++)
+        metrics[index] = metric_value(index, 5);
+    if (!sdl_worldgen_civ_form_action(apply, name_text, symbol_text[0], metrics))
+        return 0;
+    randomized_preview = 0;
+    synced_owner.slot = -2;
+    return 1;
 }
 
 void sdl_worldgen_form_sync_selected(const RenderSnapshot *snapshot) {
-    const SnapshotCiv *civ;
-    if (active_field != SDL_FORM_NONE) return;
-    if (!snapshot || selected_civ < 0 || selected_civ >= snapshot->civ_count ||
-        !snapshot->civs[selected_civ].alive) {
-        if (synced_civ_id != -1) {
-            synced_civ_id = -1;
-            set_defaults();
-        }
+    const SnapshotCiv *civ = NULL;
+    CivDraftOwner owner;
+    if (!snapshot || sdl_worldgen_form_active()) return;
+    owner = (CivDraftOwner){snapshot->terrain_revision, snapshot->world_generated, -1, 0};
+    if (selected_civ >= 0 && selected_civ < snapshot->civ_count &&
+        snapshot->civs[selected_civ].alive) {
+        civ = &snapshot->civs[selected_civ];
+        owner.slot = selected_civ;
+        owner.uid = civ->uid;
+    }
+    /* Publication alone does not replace a world or a civilization. */
+    if (owner.terrain_revision == synced_owner.terrain_revision &&
+        owner.world_generated == synced_owner.world_generated &&
+        owner.slot == synced_owner.slot && owner.uid == synced_owner.uid) return;
+    discard_random_preview();
+    synced_owner = owner;
+    if (!civ) {
+        set_civ_defaults();
         return;
     }
-    if (synced_civ_id == selected_civ) return;
-    civ = &snapshot->civs[selected_civ];
-    snprintf(name_text, sizeof(name_text), "%s", ui_language == UI_LANG_ZH ? civ->name_zh : civ->name_en);
-    snprintf(symbol_text, sizeof(symbol_text), "%c", civ->symbol ? civ->symbol : 'N');
+    snprintf(name_text, sizeof(name_text), "%s",
+             ui_language == UI_LANG_ZH ? civ->name_zh : civ->name_en);
+    snprintf(symbol_text, sizeof(symbol_text), "%c",
+             civ->symbol ? civ->symbol : 'N');
     write_int_text(metric_text[WORLDGEN_METRIC_MILITARY], sizeof(metric_text[0]), civ->military);
     write_int_text(metric_text[WORLDGEN_METRIC_LOGISTICS], sizeof(metric_text[0]), civ->logistics);
     write_int_text(metric_text[WORLDGEN_METRIC_GOVERNANCE], sizeof(metric_text[0]), civ->governance);
@@ -177,289 +219,138 @@ void sdl_worldgen_form_sync_selected(const RenderSnapshot *snapshot) {
     write_int_text(metric_text[WORLDGEN_METRIC_INNOVATION], sizeof(metric_text[0]), civ->innovation);
     selected_civ_color = civ->color;
     selected_civ_color_index = -1;
-    synced_civ_id = selected_civ;
-}
-
-static int alive_symbol_used(char symbol) {
-    const RenderSnapshot *snapshot = render_snapshot_acquire();
-    int used = 0;
-    int i;
-    if (snapshot) {
-        for (i = 0; i < snapshot->civ_count; i++) {
-            if (snapshot->civs[i].alive && snapshot->civs[i].symbol == symbol) {
-                used = 1;
-                break;
-            }
-        }
-    }
-    render_snapshot_release(snapshot);
-    return used;
-}
-
-static char random_unused_symbol(void) {
-    int start = rnd(26);
-    int i;
-    for (i = 0; i < 26; i++) {
-        char symbol = (char)('A' + (start + i) % 26);
-        if (!alive_symbol_used(symbol)) return symbol;
-    }
-    return (char)('A' + rnd(26));
-}
-
-static int random_metric_value(void) {
-    int roll = rnd(100);
-    if (roll < 75) return 3 + rnd(6);
-    if (roll < 88) return rnd(3);
-    return 9 + rnd(2);
 }
 
 void sdl_worldgen_form_randomize(void) {
-    int used[COUNTRY_NAME_COUNT];
-    int name_id = -1;
-    int i;
-    const RenderSnapshot *snapshot;
-
-    memset(used, 0, sizeof(used));
-    snapshot = render_snapshot_acquire();
-    if (snapshot) {
-        for (i = 0; i < snapshot->civ_count; i++) {
-            int id = snapshot->civs[i].name_id;
-            if (id >= 0 && id < COUNTRY_NAME_COUNT) used[id] = 1;
-        }
-    }
+    const RenderSnapshot *snapshot = render_snapshot_acquire();
+    int metrics[WORLDGEN_CORE_METRIC_COUNT];
+    int index;
+    sdl_worldgen_form_sync_selected(snapshot);
     render_snapshot_release(snapshot);
-    for (i = 0; i < COUNTRY_NAME_COUNT; i++) {
-        int candidate = rnd(COUNTRY_NAME_COUNT);
-        if (!used[candidate]) {
-            name_id = candidate;
-            break;
-        }
+    if (!randomized_preview) {
+        preview_before_random = selected_civ_color;
+        preview_index_before_random = selected_civ_color_index;
+        randomized_preview = 1;
     }
-    if (name_id < 0) name_id = rnd(COUNTRY_NAME_COUNT);
-
-    snprintf(name_text, sizeof(name_text), "%s", country_name_localized(name_id, ui_language));
-    snprintf(symbol_text, sizeof(symbol_text), "%c", random_unused_symbol());
-    for (i = 0; i < WORLDGEN_CORE_METRIC_COUNT; i++) {
-        write_int_text(metric_text[i], sizeof(metric_text[i]), random_metric_value());
-    }
-    selected_civ_color = game_preview_civilization_color_auto_avoid(-1, selected_civ_color);
-    selected_civ_color_index = 0;
-    synced_civ_id = -2;
+    sdl_worldgen_civ_form_randomize(
+        name_text, sizeof(name_text), symbol_text, sizeof(symbol_text), metrics);
+    for (index = 0; index < WORLDGEN_CORE_METRIC_COUNT; index++)
+        write_int_text(metric_text[index], sizeof(metric_text[index]),
+                       metrics[index]);
 }
 
-static int visible_inside(const WorldgenLayout *layout, RECT rect, int x, int y) {
-    return worldgen_rect_visible(layout->viewport, rect) &&
-           x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom;
+static int rect_contained(RECT viewport, RECT rect) {
+    return rect.right > rect.left && rect.bottom > rect.top &&
+           rect.left >= viewport.left && rect.right <= viewport.right &&
+           rect.top >= viewport.top && rect.bottom <= viewport.bottom;
 }
 
-static int field_hit(const WorldgenLayout *layout, int x, int y) {
-    int i;
-    if (visible_inside(layout, layout->initial_input_frame, x, y)) return SDL_FORM_INITIAL;
-    if (visible_inside(layout, layout->name_input_frame, x, y)) return SDL_FORM_NAME;
-    if (visible_inside(layout, layout->symbol_input_frame, x, y)) return SDL_FORM_SYMBOL;
-    for (i = 0; i < WORLDGEN_CORE_METRIC_COUNT; i++) {
-        if (visible_inside(layout, layout->metric_input_frame[i], x, y)) {
-            return SDL_FORM_METRIC_BASE + i;
-        }
+static int visible_inside(RECT viewport, RECT rect, int x, int y) {
+    return rect_contained(viewport, rect) && x >= rect.left && x < rect.right &&
+           y >= rect.top && y < rect.bottom;
+}
+
+void sdl_worldgen_form_layout_build(const UiWorldgenPanelLayout *panel,
+                                    SdlWorldgenFormLayout *layout) {
+    WorldgenLayout legacy;
+    int index;
+    if (!layout) return;
+    memset(layout, 0, sizeof(*layout));
+    if (!panel) return;
+    layout->viewport = panel->content_viewport;
+    if (panel->tab == UI_WORLDGEN_TAB_HYDROLOGY_REGIONS) {
+        layout->initial_input = panel->hydrology.initial_civs_input_frame;
+        if (ui_worldgen_control_state_get()->region_category ==
+            UI_WORLDGEN_REGION_CUSTOM)
+            layout->region_custom_input = panel->hydrology.region_custom_input;
+        return;
     }
+    if (panel->tab != UI_WORLDGEN_TAB_LEGACY) return;
+    ui_worldgen_view_build_legacy_layout(&panel->legacy, &legacy);
+    layout->initial_input = legacy.initial_input_frame;
+    layout->name_input = legacy.name_input_frame;
+    layout->symbol_input = legacy.symbol_input_frame;
+    for (index = 0; index < WORLDGEN_CORE_METRIC_COUNT; index++)
+        layout->metric_input[index] = legacy.metric_input_frame[index];
+    layout->add_button = legacy.add_button;
+    layout->apply_button = legacy.apply_button;
+}
+
+UiWorldgenControlTarget sdl_worldgen_form_target_from_field(
+    SdlWorldgenField field) {
+    if (field == SDL_FORM_INITIAL)
+        return ui_worldgen_interaction_target(
+            UI_WORLDGEN_CONTROL_INITIAL_CIV_INPUT, 0);
+    if (field == SDL_FORM_REGION_CUSTOM)
+        return ui_worldgen_interaction_target(
+            UI_WORLDGEN_CONTROL_REGION_CUSTOM_INPUT, 0);
+    return ui_worldgen_interaction_target(
+        UI_WORLDGEN_CONTROL_LEGACY_FORM_FIELD, field);
+}
+
+SdlWorldgenField sdl_worldgen_form_field_from_target(
+    UiWorldgenControlTarget target) {
+    if (target.kind == UI_WORLDGEN_CONTROL_INITIAL_CIV_INPUT)
+        return SDL_FORM_INITIAL;
+    if (target.kind == UI_WORLDGEN_CONTROL_REGION_CUSTOM_INPUT)
+        return SDL_FORM_REGION_CUSTOM;
+    if (target.kind == UI_WORLDGEN_CONTROL_LEGACY_FORM_FIELD)
+        return (SdlWorldgenField)target.index;
     return SDL_FORM_NONE;
 }
 
-int sdl_worldgen_form_click(const WorldgenLayout *layout, int x, int y) {
-    int hit = field_hit(layout, x, y);
-    if (hit != SDL_FORM_NONE) {
-        normalize_active_field();
-        activate_field(hit);
-        return 1;
+UiWorldgenControlTarget sdl_worldgen_form_hit_test(
+    const UiWorldgenPanelLayout *panel, int x, int y) {
+    SdlWorldgenFormLayout layout;
+    int index;
+    sdl_worldgen_form_layout_build(panel, &layout);
+    if (visible_inside(layout.viewport, layout.initial_input, x, y))
+        return sdl_worldgen_form_target_from_field(SDL_FORM_INITIAL);
+    if (visible_inside(layout.viewport, layout.region_custom_input, x, y))
+        return sdl_worldgen_form_target_from_field(SDL_FORM_REGION_CUSTOM);
+    if (visible_inside(layout.viewport, layout.name_input, x, y))
+        return sdl_worldgen_form_target_from_field(SDL_FORM_NAME);
+    if (visible_inside(layout.viewport, layout.symbol_input, x, y))
+        return sdl_worldgen_form_target_from_field(SDL_FORM_SYMBOL);
+    for (index = 0; index < WORLDGEN_CORE_METRIC_COUNT; index++) {
+        if (visible_inside(layout.viewport, layout.metric_input[index], x, y))
+            return sdl_worldgen_form_target_from_field(
+                (SdlWorldgenField)(SDL_FORM_METRIC_BASE + index));
     }
-    normalize_active_field();
-    active_field = SDL_FORM_NONE;
-    replace_on_next_text = 0;
-    if (visible_inside(layout, layout->add_button, x, y)) {
-        (void)add_or_apply(0);
-        return 1;
-    }
-    if (visible_inside(layout, layout->apply_button, x, y)) {
-        (void)add_or_apply(1);
-        return 1;
-    }
-    return 0;
+    if (visible_inside(layout.viewport, layout.add_button, x, y))
+        return ui_worldgen_interaction_target(
+            UI_WORLDGEN_CONTROL_LEGACY_ACTION,
+            SDL_WORLDGEN_FORM_ACTION_ADD);
+    if (visible_inside(layout.viewport, layout.apply_button, x, y))
+        return ui_worldgen_interaction_target(
+            UI_WORLDGEN_CONTROL_LEGACY_ACTION,
+            SDL_WORLDGEN_FORM_ACTION_APPLY);
+    return ui_worldgen_interaction_no_target();
 }
 
-int sdl_worldgen_form_active(void) {
-    return active_field != SDL_FORM_NONE;
+int sdl_worldgen_form_activate_target(UiWorldgenControlTarget target) {
+    if (target.kind != UI_WORLDGEN_CONTROL_LEGACY_ACTION) return 0;
+    sdl_worldgen_form_deactivate();
+    return add_or_apply(target.index == SDL_WORLDGEN_FORM_ACTION_APPLY);
 }
 
-void sdl_worldgen_form_deactivate(void) {
-    normalize_active_field();
-    active_field = SDL_FORM_NONE;
-    replace_on_next_text = 0;
+void sdl_worldgen_form_sync_config(void) {
+    SdlWorldgenField active = sdl_worldgen_form_active_field();
+    if (active != SDL_FORM_INITIAL)
+        write_int_text(initial_text, sizeof(initial_text),
+            ui_worldgen_config_get_field(UI_WORLDGEN_FIELD_INITIAL_CIV_COUNT));
+    if (active != SDL_FORM_REGION_CUSTOM)
+        write_int_text(region_custom_text, sizeof(region_custom_text),
+            ui_worldgen_config_get_field(UI_WORLDGEN_FIELD_REGION_SIZE));
 }
 
-static void remove_last_utf8(char *buffer) {
-    size_t len = strlen(buffer);
-    if (len == 0) return;
-    len--;
-    while (len > 0 && ((unsigned char)buffer[len] & 0xc0) == 0x80) len--;
-    buffer[len] = '\0';
+void sdl_worldgen_form_commit_worldgen_inputs(void) {
+    sdl_worldgen_form_deactivate();
+    sdl_worldgen_form_apply_initial_count();
+    if (ui_worldgen_control_state_get()->region_category ==
+        UI_WORLDGEN_REGION_CUSTOM) apply_region_custom();
 }
 
-static int copy_symbol_text(char *buffer, const char *value) {
-    const unsigned char *p = (const unsigned char *)value;
-    if (!buffer || !value) return 0;
-    while (*p && *p < 0x20) p++;
-    if (!*p || *p >= 0x80) return 0;
-    buffer[0] = (char)*p;
-    buffer[1] = '\0';
-    return 1;
-}
-
-int sdl_worldgen_form_text_input(const char *value) {
-    char *buffer;
-    int max_bytes;
-    int numeric_only;
-    size_t current;
-    size_t add;
-    const unsigned char *p;
-
-    if (active_field == SDL_FORM_NONE || !value) return 0;
-    buffer = field_buffer(active_field, &max_bytes, &numeric_only);
-    if (!buffer || max_bytes <= 1) return 1;
-    if (active_field == SDL_FORM_SYMBOL) {
-        if (copy_symbol_text(buffer, value)) replace_on_next_text = 0;
-        return 1;
-    }
-    if (numeric_only) {
-        for (p = (const unsigned char *)value; *p; p++) {
-            if (*p < '0' || *p > '9') return 1;
-        }
-    }
-    current = replace_on_next_text ? 0 : strlen(buffer);
-    add = strlen(value);
-    if (current + add >= (size_t)max_bytes) return 1;
-    if (replace_on_next_text) {
-        buffer[0] = '\0';
-        replace_on_next_text = 0;
-    }
-    memcpy(buffer + current, value, add + 1);
-    if (active_field == SDL_FORM_INITIAL) sdl_worldgen_form_apply_initial_count();
-    return 1;
-}
-
-int sdl_worldgen_form_key(SDL_Keycode key) {
-    char *buffer;
-    int max_bytes;
-    int numeric_only;
-
-    if (active_field == SDL_FORM_NONE) return 0;
-    buffer = field_buffer(active_field, &max_bytes, &numeric_only);
-    (void)max_bytes;
-    (void)numeric_only;
-    if (key == SDLK_BACKSPACE && buffer) {
-        remove_last_utf8(buffer);
-        if (active_field == SDL_FORM_INITIAL) sdl_worldgen_form_apply_initial_count();
-        replace_on_next_text = 0;
-        return 1;
-    }
-    if (key == SDLK_RETURN || key == SDLK_KP_ENTER) {
-        sdl_worldgen_form_deactivate();
-        return 1;
-    }
-    if (key == SDLK_TAB) {
-        normalize_active_field();
-        active_field++;
-        if (active_field >= SDL_FORM_METRIC_BASE + WORLDGEN_CORE_METRIC_COUNT) active_field = SDL_FORM_INITIAL;
-        replace_on_next_text = 1;
-        return 1;
-    }
-    return 1;
-}
-
-int sdl_worldgen_form_active_rect(const WorldgenLayout *layout, RECT *out) {
-    if (!layout || !out || active_field == SDL_FORM_NONE) return 0;
-    if (active_field == SDL_FORM_INITIAL) *out = layout->initial_input_frame;
-    else if (active_field == SDL_FORM_NAME) *out = layout->name_input_frame;
-    else if (active_field == SDL_FORM_SYMBOL) *out = layout->symbol_input_frame;
-    else if (field_is_metric(active_field)) *out = layout->metric_input_frame[active_field - SDL_FORM_METRIC_BASE];
-    else return 0;
-    return !IsRectEmpty(out);
-}
-
-static void draw_input(SDL_Renderer *renderer, SdlText *text, RECT frame,
-                       const WorldgenLayout *layout, int field, const char *value) {
-    SDL_Color border = active_field == field ? sdl_ui_color(225, 205, 132) : sdl_ui_color(86, 104, 113);
-    if (IsRectEmpty(&frame) || !worldgen_rect_visible(layout->viewport, frame)) return;
-    sdl_ui_fill(renderer, frame, sdl_ui_color(32, 39, 43));
-    sdl_ui_stroke(renderer, frame, border);
-    sdl_ui_text_at(renderer, text, text->small, frame.left + 6, frame.top + 7,
-                   sdl_ui_color(235, 241, 244), value);
-}
-
-void sdl_worldgen_form_draw_overlay(SDL_Renderer *renderer, SdlText *text,
-                                    const WorldgenLayout *layout) {
-    int i;
-    if (!renderer || !text || !layout) return;
-    draw_input(renderer, text, layout->initial_input_frame, layout, SDL_FORM_INITIAL, initial_text);
-    draw_input(renderer, text, layout->name_input_frame, layout, SDL_FORM_NAME, name_text);
-    draw_input(renderer, text, layout->symbol_input_frame, layout, SDL_FORM_SYMBOL, symbol_text);
-    for (i = 0; i < WORLDGEN_CORE_METRIC_COUNT; i++) {
-        draw_input(renderer, text, layout->metric_input_frame[i], layout, SDL_FORM_METRIC_BASE + i, metric_text[i]);
-    }
-    if (worldgen_rect_visible(layout->viewport, layout->add_button)) {
-        sdl_ui_fill(renderer, layout->add_button, sdl_ui_color(58, 78, 68));
-        sdl_ui_text_center(renderer, text, text->small, layout->add_button, sdl_ui_color(245, 250, 248),
-                           ui_l10n("Add Civilization", "添加文明"));
-    }
-    if (worldgen_rect_visible(layout->viewport, layout->apply_button)) {
-        sdl_ui_fill(renderer, layout->apply_button, sdl_ui_color(58, 68, 78));
-        sdl_ui_text_center(renderer, text, text->small, layout->apply_button, sdl_ui_color(245, 250, 248),
-                           ui_l10n("Apply Selected", "应用到所选"));
-    }
-}
-
-void sdl_worldgen_form_draw(SDL_Renderer *renderer, SdlText *text,
-                            const WorldgenLayout *layout) {
-    static const char *metric_en[WORLDGEN_CORE_METRIC_COUNT] = {
-        "Military (0-10)", "Logistics (0-10)", "Governance (0-10)", "Cohesion (0-10)",
-        "Production (0-10)", "Commerce (0-10)", "Innovation (0-10)"
-    };
-    static const char *metric_zh[WORLDGEN_CORE_METRIC_COUNT] = {
-        "军备力 (0-10)", "后勤 (0-10)", "治理 (0-10)", "凝聚 (0-10)",
-        "生产 (0-10)", "贸易 (0-10)", "技术 (0-10)"
-    };
-    int i;
-
-    draw_input(renderer, text, layout->initial_input_frame, layout, SDL_FORM_INITIAL, initial_text);
-    sdl_ui_text_at(renderer, text, text->small, layout->initial_help.left, layout->initial_help.top,
-                   sdl_ui_color(168, 180, 188),
-                   ui_l10n("Used when Generate World auto-places civilizations.",
-                           "生成世界并自动放置文明时使用。"));
-    if (worldgen_rect_visible(layout->viewport, layout->civ_hint)) {
-        sdl_ui_text_at(renderer, text, text->small, layout->civ_hint.left, layout->civ_hint.top,
-                       sdl_ui_color(190, 202, 210),
-                       ui_l10n("Select land or a natural region, then add or apply a civilization.",
-                               "选择陆地或自然区域后，添加或应用文明。"));
-    }
-    if (worldgen_rect_visible(layout->viewport, layout->name_label)) {
-        sdl_ui_text_at(renderer, text, text->small, layout->name_label.left, layout->name_label.top,
-                       sdl_ui_color(205, 214, 222), ui_l10n("Name", "名称"));
-        sdl_ui_text_at(renderer, text, text->small, layout->symbol_label.left, layout->symbol_label.top,
-                       sdl_ui_color(205, 214, 222), ui_l10n("Symbol", "符号"));
-    }
-    draw_input(renderer, text, layout->name_input_frame, layout, SDL_FORM_NAME, name_text);
-    draw_input(renderer, text, layout->symbol_input_frame, layout, SDL_FORM_SYMBOL, symbol_text);
-    for (i = 0; i < WORLDGEN_CORE_METRIC_COUNT; i++) {
-        if (!worldgen_rect_visible(layout->viewport, layout->metric_input_frame[i])) continue;
-        sdl_ui_text_at(renderer, text, text->small, layout->metric_label[i].left, layout->metric_label[i].top,
-                       sdl_ui_color(205, 214, 222), ui_l10n(metric_en[i], metric_zh[i]));
-        draw_input(renderer, text, layout->metric_input_frame[i], layout, SDL_FORM_METRIC_BASE + i, metric_text[i]);
-    }
-    if (worldgen_rect_visible(layout->viewport, layout->add_button)) {
-        sdl_ui_fill(renderer, layout->add_button, sdl_ui_color(58, 78, 68));
-        sdl_ui_text_center(renderer, text, text->small, layout->add_button, sdl_ui_color(245, 250, 248),
-                           ui_l10n("Add Civilization", "添加文明"));
-        sdl_ui_fill(renderer, layout->apply_button, sdl_ui_color(58, 68, 78));
-        sdl_ui_text_center(renderer, text, text->small, layout->apply_button, sdl_ui_color(245, 250, 248),
-                           ui_l10n("Apply Selected", "应用到所选"));
-    }
+const char *sdl_worldgen_form_field_text(SdlWorldgenField field) {
+    return sdl_worldgen_form_model_buffer(field, NULL, NULL, NULL);
 }

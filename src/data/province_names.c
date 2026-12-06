@@ -1,4 +1,5 @@
 #include "data/province_names.h"
+#include "platform/platform_resource.h"
 
 #include "core/game_types.h"
 #include "core/sim_types.h"
@@ -100,13 +101,19 @@ static void infer_entry_tags(ProvinceNameEntry *entry) {
 static FILE *open_name_file(int heritage) {
     const char *name = normalize_heritage(heritage) == CIV_HERITAGE_EASTERN ?
         "province_names_eastern_1000_bilingual.tsv" : "province_names_western_1000_bilingual.tsv";
-    char path[160];
+    char relative[160];
+    char path[1024];
     FILE *file;
-    snprintf(path, sizeof(path), "data/%s", name);
-    file = fopen(path, "rb");
+    snprintf(relative, sizeof(relative), "data/%s", name);
+    file = platform_resource_path(relative, path, sizeof(path), NULL, 0) ?
+           fopen(path, "rb") : NULL;
     if (file) return file;
+#ifdef _WIN32
     snprintf(path, sizeof(path), "../data/%s", name);
     return fopen(path, "rb");
+#else
+    return NULL;
+#endif
 }
 
 static void copy_field(char *out, size_t out_size, const char *field) {

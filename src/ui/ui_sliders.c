@@ -7,6 +7,7 @@
 #include "ui/ui_types.h"
 #include "ui/ui_worldgen_layout.h"
 #include "ui/ui_worldgen_control_state.h"
+#include "ui/ui_worldgen_interaction.h"
 #include "ui/ui_worldgen_view.h"
 
 int divider_hit_test(HWND hwnd, int mouse_x, int mouse_y) {
@@ -76,20 +77,10 @@ int setup_slider_hit_test(HWND hwnd, int mouse_x, int mouse_y) {
 void update_setup_slider(HWND hwnd, int index, int mouse_x) {
     RECT track = setup_slider_rect(hwnd, index);
     int value = clamp((mouse_x - track.left) * 100 / (track.right - track.left), 0, 100);
-    UiWorldgenConfigField field = UI_WORLDGEN_FIELD_COUNT;
+    UiWorldgenConfigField field =
+        ui_worldgen_interaction_legacy_slider_field(index);
 
-    if (index == WORLD_SLIDER_OCEAN) field = UI_WORLDGEN_FIELD_OCEAN;
-    else if (index == WORLD_SLIDER_CONTINENT) field = UI_WORLDGEN_FIELD_CONTINENT;
-    else if (index == WORLD_SLIDER_RELIEF) field = UI_WORLDGEN_FIELD_RELIEF;
-    else if (index == WORLD_SLIDER_MOISTURE) field = UI_WORLDGEN_FIELD_MOISTURE;
-    else if (index == WORLD_SLIDER_DROUGHT) field = UI_WORLDGEN_FIELD_DROUGHT;
-    else if (index == WORLD_SLIDER_VEGETATION) field = UI_WORLDGEN_FIELD_VEGETATION;
-    else if (index == WORLD_SLIDER_BIAS_FOREST) field = UI_WORLDGEN_FIELD_BIAS_FOREST;
-    else if (index == WORLD_SLIDER_BIAS_DESERT) field = UI_WORLDGEN_FIELD_BIAS_DESERT;
-    else if (index == WORLD_SLIDER_BIAS_MOUNTAIN) field = UI_WORLDGEN_FIELD_BIAS_MOUNTAIN;
-    else if (index == WORLD_SLIDER_BIAS_WETLAND) field = UI_WORLDGEN_FIELD_BIAS_WETLAND;
-    else if (index == UI_SLIDER_REGION_SIZE) field = UI_WORLDGEN_FIELD_REGION_SIZE;
-    else if (index == UI_SLIDER_PLAGUE_FOG_ALPHA) {
+    if (index == UI_SLIDER_PLAGUE_FOG_ALPHA) {
         if (ui_plague_fog_percent(plague_fog_alpha) == value) return;
         plague_fog_alpha = value;
     }

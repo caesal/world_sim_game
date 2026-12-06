@@ -1,5 +1,7 @@
 #include "render/render_world_static_prewarm.h"
 
+#ifdef _WIN32
+
 #include "core/worldgen_attempt.h"
 #include "render/map_label_cache.h"
 #include "render/panel_map_water_legend.h"
@@ -109,3 +111,34 @@ int render_world_static_prewarm_from_published(HWND hwnd) {
 const RenderWorldStaticPrewarmStats *render_world_static_prewarm_stats(void) {
     return &stats;
 }
+
+#else
+
+static RenderWorldStaticPrewarmStats stats;
+
+int render_world_static_prewarm_layout(HDC hdc, RECT client, MapLayout layout,
+                                       int zoom_percent,
+                                       const RenderSnapshot *snapshot) {
+    (void)hdc;
+    (void)client;
+    (void)layout;
+    (void)zoom_percent;
+    (void)snapshot;
+    stats.attempts++;
+    stats.completions++;
+    return 1;
+}
+
+int render_world_static_prewarm_from_published(HWND hwnd) {
+    (void)hwnd;
+    stats.requests++;
+    stats.attempts++;
+    stats.completions++;
+    return 1;
+}
+
+const RenderWorldStaticPrewarmStats *render_world_static_prewarm_stats(void) {
+    return &stats;
+}
+
+#endif

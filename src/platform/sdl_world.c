@@ -1,15 +1,28 @@
 #include "platform/sdl_world.h"
 
+#include "core/dirty_flags.h"
 #include "core/game_state.h"
 #include "core/render_snapshot.h"
+#include "core/render_snapshot_cache.h"
 #include "core/state_lock.h"
 #include "game/game_worldgen.h"
+#include "sim/simulation.h"
 #include "sim/simulation_month.h"
 #include "ui/ui_types.h"
 #include "world/world_gen.h"
 
 void sdl_world_reset_blank(void) {
+    set_active_map_size(MAP_SIZE_MEDIUM);
+    simulation_reset_state();
     game_clear_world_tiles();
+    selected_x = -1;
+    selected_y = -1;
+    selected_civ = -1;
+    auto_run = 0;
+    world_generated = 0;
+    dirty_mark_world();
+    render_snapshot_cache_update_all();
+    render_snapshot_publish_from_live_state();
 }
 
 void sdl_world_generate_default(int civs_requested, int map_size) {

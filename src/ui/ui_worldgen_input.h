@@ -1,7 +1,7 @@
 #ifndef WORLD_SIM_UI_WORLDGEN_INPUT_H
 #define WORLD_SIM_UI_WORLDGEN_INPUT_H
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 typedef struct {
     unsigned int mouse_downs;

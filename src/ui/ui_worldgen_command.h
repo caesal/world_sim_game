@@ -1,17 +1,10 @@
 #ifndef WORLD_SIM_UI_WORLDGEN_COMMAND_H
 #define WORLD_SIM_UI_WORLDGEN_COMMAND_H
 
-#include <windows.h>
+#include "platform/platform_types.h"
+#include "ui/ui_worldgen_command_core.h"
 
 typedef int (*UiWorldgenGenerateHook)(HWND hwnd);
-
-typedef struct {
-    unsigned int generate_commands;
-    unsigned int generator_calls;
-    unsigned int successful_generations;
-    unsigned int dice_commands;
-    unsigned int reset_commands;
-} UiWorldgenCommandDiagnostics;
 
 void ui_worldgen_command_initialize(void);
 int ui_worldgen_command_generate(HWND hwnd);

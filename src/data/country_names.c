@@ -1,4 +1,5 @@
 #include "data/country_names.h"
+#include "platform/platform_resource.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,13 +21,19 @@ static int normalize_heritage(int heritage) {
 }
 
 static FILE *open_data_file(const char *name) {
-    char path[160];
+    char relative[160];
+    char path[1024];
     FILE *file;
-    snprintf(path, sizeof(path), "data/%s", name);
-    file = fopen(path, "rb");
+    snprintf(relative, sizeof(relative), "data/%s", name);
+    file = platform_resource_path(relative, path, sizeof(path), NULL, 0) ?
+           fopen(path, "rb") : NULL;
     if (file) return file;
+#ifdef _WIN32
     snprintf(path, sizeof(path), "../data/%s", name);
     return fopen(path, "rb");
+#else
+    return NULL;
+#endif
 }
 
 static void copy_field(char *out, size_t out_size, const char *field) {

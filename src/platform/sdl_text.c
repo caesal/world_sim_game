@@ -1,4 +1,5 @@
 #include "platform/sdl_text.h"
+#include "platform/platform_resource.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -10,7 +11,8 @@ static int file_exists(const char *path) {
     return 1;
 }
 
-static const char *first_existing_font(void) {
+static const char *first_existing_font(char *resolved, size_t resolved_size,
+                                       int *bundled) {
     static const char *candidates[] = {
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
         "/System/Library/Fonts/Hiragino Sans GB.ttc",
@@ -22,8 +24,19 @@ static const char *first_existing_font(void) {
     };
     int i;
 
+#ifdef __APPLE__
+    if (platform_resource_path(
+            "assets/fonts/NotoSansCJKsc-Regular.otf", resolved,
+            resolved_size, NULL, 0)) {
+        if (bundled) *bundled = 1;
+        return resolved;
+    }
+#endif
     for (i = 0; i < (int)(sizeof(candidates) / sizeof(candidates[0])); i++) {
-        if (file_exists(candidates[i])) return candidates[i];
+        if (file_exists(candidates[i])) {
+            if (bundled) *bundled = 0;
+            return candidates[i];
+        }
     }
     return NULL;
 }
@@ -34,6 +47,8 @@ static TTF_Font *open_font_size(const char *path, float size) {
 
 int sdl_text_init(SdlText *text, char *error, int error_size) {
     const char *path;
+    char resolved[1024];
+    int bundled = 0;
 
     if (!text) return 0;
     memset(text, 0, sizeof(*text));
@@ -42,7 +57,9 @@ int sdl_text_init(SdlText *text, char *error, int error_size) {
         return 0;
     }
 
-    path = first_existing_font();
+    path = first_existing_font(resolved, sizeof(resolved), &bundled);
+    if (path) snprintf(text->font_path, sizeof(text->font_path), "%s", path);
+    text->using_bundled_font = bundled;
     text->title = open_font_size(path, 22.0f);
     text->body = open_font_size(path, 15.0f);
     text->small = open_font_size(path, 13.0f);
@@ -64,6 +81,8 @@ void sdl_text_shutdown(SdlText *text) {
     text->title = NULL;
     text->body = NULL;
     text->small = NULL;
+    text->font_path[0] = '\0';
+    text->using_bundled_font = 0;
     TTF_Quit();
 }
 
@@ -88,4 +107,12 @@ void sdl_text_draw(SDL_Renderer *renderer, TTF_Font *font, int x, int y,
     SDL_RenderTexture(renderer, texture, NULL, &dst);
     SDL_DestroyTexture(texture);
     SDL_DestroySurface(surface);
+}
+
+const char *sdl_text_font_path(const SdlText *text) {
+    return text ? text->font_path : "";
+}
+
+int sdl_text_uses_bundled_font(const SdlText *text) {
+    return text && text->using_bundled_font;
 }

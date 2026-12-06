@@ -1,7 +1,7 @@
 #ifndef WORLD_SIM_WORLDGEN_UI_ASSETS_H
 #define WORLD_SIM_WORLDGEN_UI_ASSETS_H
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 #define WORLDGEN_UI_ATLAS_SLOT_COUNT 5
 
@@ -42,6 +42,8 @@ int worldgen_ui_assets_preload_all(void);
 int worldgen_ui_assets_is_loaded(WorldgenUiAssetId asset);
 int worldgen_ui_assets_dimensions(WorldgenUiAssetId asset,
                                   int *width, int *height);
+int worldgen_ui_assets_slot_source_rect(WorldgenUiAssetId asset, int slot,
+                                        RECT *source);
 int worldgen_ui_assets_draw_fit(HDC hdc, WorldgenUiAssetId asset, RECT dst);
 int worldgen_ui_assets_draw_slot_fit(HDC hdc, WorldgenUiAssetId asset,
                                      int slot, RECT dst);

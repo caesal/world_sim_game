@@ -3,6 +3,8 @@
 
 #include <string.h>
 
+#ifdef _WIN32
+
 #define WORLDGEN_UI_ASSET_BASE "assets\\worldgen_ui\\"
 #define GDIP_UNIT_PIXEL 2
 
@@ -289,6 +291,21 @@ int worldgen_ui_assets_dimensions(WorldgenUiAssetId asset,
     return 1;
 }
 
+int worldgen_ui_assets_slot_source_rect(WorldgenUiAssetId asset, int slot,
+                                        RECT *source) {
+    const WorldgenUiAssetInfo *info = worldgen_ui_assets_info(asset);
+    WorldgenUiAssetCache *cache;
+    if (!info || !source || info->slot_count != WORLDGEN_UI_ATLAS_SLOT_COUNT ||
+        slot < 0 || slot >= info->slot_count || !load_asset(asset)) return 0;
+    cache = &asset_cache[asset];
+    source->left = (int)((long long)cache->width * slot / info->slot_count);
+    source->top = 0;
+    source->right = (int)((long long)cache->width * (slot + 1) /
+                          info->slot_count);
+    source->bottom = (int)cache->height;
+    return source->right > source->left;
+}
+
 int worldgen_ui_assets_draw_fit(HDC hdc, WorldgenUiAssetId asset, RECT dst) {
     const WorldgenUiAssetInfo *info = worldgen_ui_assets_info(asset);
     WorldgenUiAssetDiagnostics *diagnostics;
@@ -431,3 +448,4 @@ void worldgen_ui_assets_validation_force_missing(
     memset(&asset_cache[asset], 0, sizeof(asset_cache[asset]));
     validation_force_missing[asset] = force_missing;
 }
+#endif

@@ -31,11 +31,11 @@
 #include <string.h>
 
 static int snapshot_republish_pending;
-static HWND snapshot_republish_hwnd;
+static GameWorldgenPresentationHost snapshot_republish_host;
 static int snapshot_republish_is_worldgen;
 static uint64_t snapshot_republish_attempt_id;
 static int static_prewarm_retry_pending;
-static HWND static_prewarm_retry_hwnd;
+static GameWorldgenPresentationHost static_prewarm_retry_host;
 static DWORD static_prewarm_retry_after;
 static uint64_t static_prewarm_retry_attempt_id;
 static unsigned int validation_seed_override;
@@ -43,42 +43,93 @@ static int validation_seed_override_pending;
 
 #define STATIC_PREWARM_RETRY_DELAY_MS 500u
 
-static void request_presentation_redraw(HWND hwnd) {
-    if (hwnd) InvalidateRect(hwnd, NULL, FALSE);
+static void host_copy(GameWorldgenPresentationHost *out,
+                      const GameWorldgenPresentationHost *host) {
+    memset(out, 0, sizeof(*out));
+    if (host) *out = *host;
 }
 
-static void note_static_prewarm_result(HWND hwnd, int succeeded,
+static void host_request_redraw(const GameWorldgenPresentationHost *host) {
+    if (host && host->request_redraw)
+        host->request_redraw(host->context);
+}
+
+static int host_prewarm(const GameWorldgenPresentationHost *host) {
+    if (host && host->prewarm_published)
+        return host->prewarm_published(host->context);
+    return render_world_static_prewarm_from_published(NULL);
+}
+
+static void note_static_prewarm_result(
+                                       const GameWorldgenPresentationHost *host,
+                                       int succeeded,
                                        uint64_t attempt_id) {
     static_prewarm_retry_pending = !succeeded;
-    static_prewarm_retry_hwnd = succeeded ? NULL : hwnd;
+    host_copy(&static_prewarm_retry_host, succeeded ? NULL : host);
     static_prewarm_retry_after = succeeded ? 0u :
         GetTickCount() + STATIC_PREWARM_RETRY_DELAY_MS;
     static_prewarm_retry_attempt_id = succeeded ? 0 : attempt_id;
-    request_presentation_redraw(hwnd);
+    host_request_redraw(host);
 }
 
-static void prewarm_published_snapshot_or_fallback(HWND hwnd,
-                                                   uint64_t attempt_id) {
-    int succeeded = render_world_static_prewarm_from_published(hwnd);
+static void prewarm_published_snapshot_or_fallback(
+    const GameWorldgenPresentationHost *host, uint64_t attempt_id) {
+    int succeeded = host_prewarm(host);
     worldgen_attempt_note_deferred_prewarm(attempt_id, succeeded);
-    note_static_prewarm_result(hwnd, succeeded, attempt_id);
+    note_static_prewarm_result(host, succeeded, attempt_id);
 }
 
-int game_worldgen_publish_and_prewarm(HWND hwnd) {
+int game_worldgen_publish_and_prewarm_with_host(
+    const GameWorldgenPresentationHost *host) {
     int published = render_snapshot_publish_from_live_state_throttled(1);
     if (!published) {
         snapshot_republish_pending = 1;
-        snapshot_republish_hwnd = hwnd;
+        host_copy(&snapshot_republish_host, host);
         snapshot_republish_is_worldgen = 0;
         snapshot_republish_attempt_id = 0;
         return 0;
     }
     snapshot_republish_pending = 0;
-    snapshot_republish_hwnd = NULL;
+    host_copy(&snapshot_republish_host, NULL);
     snapshot_republish_is_worldgen = 0;
     snapshot_republish_attempt_id = 0;
-    prewarm_published_snapshot_or_fallback(hwnd, 0);
+    prewarm_published_snapshot_or_fallback(host, 0);
     return 1;
+}
+
+static void native_present_progress(void *context) {
+    HWND hwnd = (HWND)context;
+    if (!hwnd) return;
+    InvalidateRect(hwnd, NULL, FALSE);
+    UpdateWindow(hwnd);
+}
+
+static void native_request_redraw(void *context) {
+    HWND hwnd = (HWND)context;
+    if (hwnd) InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static int native_prewarm_published(void *context) {
+    return render_world_static_prewarm_from_published((HWND)context);
+}
+
+static void native_after_worldgen_ready(void *context) {
+    game_war_history_live_fixture_after_worldgen((HWND)context);
+}
+
+static GameWorldgenPresentationHost native_presentation_host(HWND hwnd) {
+    GameWorldgenPresentationHost host;
+    host.context = hwnd;
+    host.present_progress = native_present_progress;
+    host.request_redraw = native_request_redraw;
+    host.prewarm_published = native_prewarm_published;
+    host.after_worldgen_ready = native_after_worldgen_ready;
+    return host;
+}
+
+int game_worldgen_publish_and_prewarm(HWND hwnd) {
+    GameWorldgenPresentationHost host = native_presentation_host(hwnd);
+    return game_worldgen_publish_and_prewarm_with_host(&host);
 }
 
 static void reset_world_generation_collections(int reset_rivers) {
@@ -188,29 +239,32 @@ static void apply_validation_seed_override(WorldGenConfig *config) {
     validation_seed_override_pending = 0;
 }
 
-static void repaint_generation(HWND hwnd) {
-    if (!hwnd) return;
-    InvalidateRect(hwnd, NULL, FALSE);
-    UpdateWindow(hwnd);
+static void present_generation_callback(void *user_data) {
+    const GameWorldgenPresentationHost *host =
+        (const GameWorldgenPresentationHost *)user_data;
+    if (host && host->present_progress)
+        host->present_progress(host->context);
 }
 
-static void repaint_generation_callback(void *user_data) {
-    repaint_generation((HWND)user_data);
-}
-
-static DWORD begin_generation_stage(HWND hwnd, WorldGenStage stage, int current, int total) {
+static DWORD begin_generation_stage(
+    const GameWorldgenPresentationHost *host,
+    WorldGenStage stage, int current, int total) {
     worldgen_progress_update_stage(stage, current, total);
-    repaint_generation(hwnd);
+    present_generation_callback((void *)host);
     return GetTickCount();
 }
 
-static void end_generation_stage(HWND hwnd, WorldGenStage stage, DWORD start_ms) {
+static void end_generation_stage(
+    const GameWorldgenPresentationHost *host,
+    WorldGenStage stage, DWORD start_ms) {
     worldgen_progress_update_stage(stage, 1, 1);
-    repaint_generation(hwnd);
+    present_generation_callback((void *)host);
     worldgen_progress_record_stage_ms(stage, (int)(GetTickCount() - start_ms));
 }
 
-void game_request_new_world_with_progress(HWND hwnd) {
+int game_request_new_world_with_host(
+    const GameWorldgenPresentationHost *host) {
+    GameWorldgenPresentationHost active_host;
     WorldGenConfig config = game_world_gen_config_from_globals();
     WorldGenContext *prepared_world = NULL;
     DWORD total_start;
@@ -232,11 +286,13 @@ void game_request_new_world_with_progress(HWND hwnd) {
     WorldGenDiagnostics previous_diagnostics;
     WorldGenAttemptDiagnostics completed_attempt;
 
+    host_copy(&active_host, host);
     apply_validation_seed_override(&config);
     memset(&previous_diagnostics, 0, sizeof(previous_diagnostics));
     attempt_id = worldgen_attempt_begin();
     worldgen_progress_begin();
-    worldgen_progress_set_repaint_callback(repaint_generation_callback, hwnd);
+    worldgen_progress_set_repaint_callback(
+        present_generation_callback, &active_host);
     total_start = GetTickCount();
     state_write_lock();
     previous_auto_run = auto_run;
@@ -255,7 +311,8 @@ void game_request_new_world_with_progress(HWND hwnd) {
         previous_world_generated, world_physical_state_revision(),
         previous_diagnostics.physical_hash);
 
-    stage_start = begin_generation_stage(hwnd, WORLDGEN_TERRAIN, 0, 1);
+    stage_start = begin_generation_stage(
+        &active_host, WORLDGEN_TERRAIN, 0, 1);
     prepared_world = world_gen_prepare_for_dimensions(&config, target_width, target_height);
     if (!prepared_world ||
         !world_gen_prepared_can_commit(prepared_world, target_width, target_height)) {
@@ -297,33 +354,38 @@ void game_request_new_world_with_progress(HWND hwnd) {
         goto cleanup;
     }
     snapshot_republish_pending = 0;
-    snapshot_republish_hwnd = NULL;
+    host_copy(&snapshot_republish_host, NULL);
     snapshot_republish_is_worldgen = 0;
     snapshot_republish_attempt_id = 0;
-    end_generation_stage(hwnd, WORLDGEN_TERRAIN, stage_start);
+    end_generation_stage(&active_host, WORLDGEN_TERRAIN, stage_start);
 
     worldgen_attempt_set_stage(WORLDGEN_ATTEMPT_REGIONS);
-    stage_start = begin_generation_stage(hwnd, WORLDGEN_REGIONS, 0, 1);
+    stage_start = begin_generation_stage(
+        &active_host, WORLDGEN_REGIONS, 0, 1);
     ports_reset_regions();
     regions_generate(region_size_slider);
-    end_generation_stage(hwnd, WORLDGEN_REGIONS, stage_start);
+    end_generation_stage(&active_host, WORLDGEN_REGIONS, stage_start);
 
     worldgen_attempt_set_stage(WORLDGEN_ATTEMPT_PORTS);
-    stage_start = begin_generation_stage(hwnd, WORLDGEN_PORTS, 0, 1);
+    stage_start = begin_generation_stage(
+        &active_host, WORLDGEN_PORTS, 0, 1);
     ports_ensure_island_ports();
     world_invalidate_region_cache();
-    end_generation_stage(hwnd, WORLDGEN_PORTS, stage_start);
+    end_generation_stage(&active_host, WORLDGEN_PORTS, stage_start);
 
     worldgen_attempt_set_stage(WORLDGEN_ATTEMPT_CIVILIZATIONS);
-    stage_start = begin_generation_stage(hwnd, WORLDGEN_CIV_PLACEMENT, 0, max(1, initial_civ_count));
+    stage_start = begin_generation_stage(
+        &active_host, WORLDGEN_CIV_PLACEMENT, 0,
+        max(1, initial_civ_count));
     simulation_seed_default_civilizations();
     world_recalculate_territory();
     ports_ensure_island_ports();
     ports_refresh_city_regions();
-    end_generation_stage(hwnd, WORLDGEN_CIV_PLACEMENT, stage_start);
+    end_generation_stage(&active_host, WORLDGEN_CIV_PLACEMENT, stage_start);
 
     worldgen_attempt_set_stage(WORLDGEN_ATTEMPT_ROUTE_POTENTIAL);
-    stage_start = begin_generation_stage(hwnd, WORLDGEN_ROUTE_POTENTIAL_SHALLOW, 0, 1);
+    stage_start = begin_generation_stage(
+        &active_host, WORLDGEN_ROUTE_POTENTIAL_SHALLOW, 0, 1);
     route_potential_rebuild();
     route_potential_stats(&route_stats);
     worldgen_progress_record_route_stats(route_stats.deep_bridge_candidates,
@@ -331,7 +393,8 @@ void game_request_new_world_with_progress(HWND hwnd) {
     worldgen_progress_record_stage_ms(WORLDGEN_ROUTE_POTENTIAL_SHALLOW, (int)(GetTickCount() - stage_start));
 
     worldgen_attempt_set_stage(WORLDGEN_ATTEMPT_FINALIZE);
-    stage_start = begin_generation_stage(hwnd, WORLDGEN_FINALIZE, 0, 1);
+    stage_start = begin_generation_stage(
+        &active_host, WORLDGEN_FINALIZE, 0, 1);
     maritime_rebuild_routes();
     diplomacy_update_contacts();
     civilization_repair_alive_colors();
@@ -340,7 +403,8 @@ void game_request_new_world_with_progress(HWND hwnd) {
     world_generated = 1;
     dirty_mark_world();
     state_write_unlock();
-    game_war_history_live_fixture_after_worldgen(hwnd);
+    if (active_host.after_worldgen_ready)
+        active_host.after_worldgen_ready(active_host.context);
     decision_snapshot_cache_seed_complete();
     render_snapshot_cache_update_all();
     auto_run = 0;
@@ -355,19 +419,20 @@ void game_request_new_world_with_progress(HWND hwnd) {
     if (!snapshot_publish_ok) {
         worldgen_attempt_record_failure(WORLDGEN_FAILURE_SNAPSHOT_PUBLISH);
         snapshot_republish_pending = 1;
-        snapshot_republish_hwnd = hwnd;
+        host_copy(&snapshot_republish_host, &active_host);
         snapshot_republish_is_worldgen = 1;
         snapshot_republish_attempt_id = attempt_id;
     } else {
         worldgen_attempt_set_stage(WORLDGEN_ATTEMPT_STATIC_PREWARM);
         while (prewarm_attempts < 3 && !static_prewarm_ok) {
             prewarm_attempts++;
-            static_prewarm_ok = render_world_static_prewarm_from_published(hwnd);
+            static_prewarm_ok = host_prewarm(&active_host);
         }
     }
     worldgen_attempt_note_prewarm(static_prewarm_ok, prewarm_attempts);
-    end_generation_stage(hwnd, WORLDGEN_FINALIZE, stage_start);
-    note_static_prewarm_result(hwnd, static_prewarm_ok, attempt_id);
+    end_generation_stage(&active_host, WORLDGEN_FINALIZE, stage_start);
+    note_static_prewarm_result(
+        &active_host, static_prewarm_ok, attempt_id);
     generation_success = 1;
 
 cleanup:
@@ -379,29 +444,28 @@ cleanup:
     if (!generation_success) worldgen_failure_notice_publish(&completed_attempt);
     worldgen_progress_finish();
     worldgen_progress_set_repaint_callback(NULL, NULL);
-    repaint_generation(hwnd);
+    host_request_redraw(&active_host);
+    return generation_success;
 }
 
 int game_worldgen_service_pending_presentation(void) {
+    GameWorldgenPresentationHost retry_host;
     int published;
     int is_worldgen;
     uint64_t attempt_id;
-    HWND prewarm_hwnd;
     if (!world_generated) return 0;
     if (!snapshot_republish_pending) {
-        HWND retry_hwnd;
         if (!static_prewarm_retry_pending ||
             (LONG)(GetTickCount() - static_prewarm_retry_after) < 0) return 0;
-        retry_hwnd = static_prewarm_retry_hwnd;
+        retry_host = static_prewarm_retry_host;
         attempt_id = static_prewarm_retry_attempt_id;
-        if (render_world_static_prewarm_from_published(retry_hwnd)) {
+        if (host_prewarm(&retry_host)) {
             worldgen_attempt_note_deferred_prewarm(attempt_id, 1);
-            note_static_prewarm_result(NULL, 1, attempt_id);
-            request_presentation_redraw(retry_hwnd);
+            note_static_prewarm_result(&retry_host, 1, attempt_id);
             return 1;
         }
         worldgen_attempt_note_deferred_prewarm(attempt_id, 0);
-        note_static_prewarm_result(retry_hwnd, 0, attempt_id);
+        note_static_prewarm_result(&retry_host, 0, attempt_id);
         return 0;
     }
     published = render_snapshot_publish_from_live_state_throttled(1);
@@ -409,12 +473,12 @@ int game_worldgen_service_pending_presentation(void) {
     attempt_id = snapshot_republish_attempt_id;
     if (is_worldgen) worldgen_attempt_note_deferred_snapshot(attempt_id, published);
     if (!published) return 0;
-    prewarm_hwnd = snapshot_republish_hwnd;
+    retry_host = snapshot_republish_host;
     snapshot_republish_pending = 0;
-    snapshot_republish_hwnd = NULL;
+    host_copy(&snapshot_republish_host, NULL);
     snapshot_republish_is_worldgen = 0;
     snapshot_republish_attempt_id = 0;
-    prewarm_published_snapshot_or_fallback(prewarm_hwnd, attempt_id);
+    prewarm_published_snapshot_or_fallback(&retry_host, attempt_id);
     return 1;
 }
 
@@ -424,4 +488,9 @@ int game_worldgen_snapshot_publish_pending(void) {
 
 void game_request_new_world(void) {
     game_request_new_world_with_progress(NULL);
+}
+
+void game_request_new_world_with_progress(HWND hwnd) {
+    GameWorldgenPresentationHost host = native_presentation_host(hwnd);
+    (void)game_request_new_world_with_host(&host);
 }

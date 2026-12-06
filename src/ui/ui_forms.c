@@ -1,6 +1,5 @@
 #include "ui_forms.h"
 
-#include "data/country_names.h"
 #include "game/game.h"
 #include "game/game_loop.h"
 #include "sim/simulation.h"
@@ -8,6 +7,7 @@
 #include "ui/ui_layout.h"
 #include "ui/ui_worldgen_config_adapter.h"
 #include "ui/ui_worldgen_control_state.h"
+#include "ui/ui_worldgen_civ_random.h"
 #include "ui/ui_worldgen_legacy_forms.h"
 #include "ui/ui_worldgen_random.h"
 #include "ui/ui_worldgen_view.h"
@@ -128,50 +128,6 @@ static int selected_edit_civ_id(void) {
     return civ_id >= 0 && civ_id < civ_count ? civ_id : -1;
 }
 
-static int alive_symbol_used(char symbol) {
-    int i;
-    for (i = 0; i < civ_count; i++) {
-        if (civs[i].alive && civs[i].symbol == symbol) return 1;
-    }
-    return 0;
-}
-
-static char random_unused_symbol(void) {
-    int start = rnd(26);
-    int i;
-    for (i = 0; i < 26; i++) {
-        char symbol = (char)('A' + (start + i) % 26);
-        if (!alive_symbol_used(symbol)) return symbol;
-    }
-    return (char)('A' + rnd(26));
-}
-
-static int random_metric_value(void) {
-    int roll = rnd(100);
-    if (roll < 75) return 3 + rnd(6);
-    if (roll < 88) return rnd(3);
-    return 9 + rnd(2);
-}
-
-static Color32 random_preview_civ_color(void) {
-    Color32 old_color = selected_civ_color;
-    Color32 color = old_color;
-    int i;
-    for (i = 0; i < 8; i++) {
-        Color32 preferred = COLOR32_RGB(
-            ui_worldgen_random_range(42, 238),
-            ui_worldgen_random_range(42, 238),
-            ui_worldgen_random_range(42, 238));
-        color = game_preview_civilization_color_auto_avoid(-1, preferred);
-        if (color != old_color) return color;
-    }
-    color = game_preview_civilization_color_auto_avoid(-1, 0);
-    if (color != old_color) return color;
-    return COLOR32_RGB((int)((old_color & 0xff) + 73) & 0xff,
-                       (int)(((old_color >> 8) & 0xff) + 127) & 0xff,
-                       (int)(((old_color >> 16) & 0xff) + 191) & 0xff);
-}
-
 static void sync_color_from_civ(int civ_id) {
     if (civ_id < 0 || civ_id >= civ_count) return;
     selected_civ_color = civs[civ_id].color;
@@ -198,22 +154,23 @@ void ui_forms_write_civ(int civ_id) {
 
 static void ui_randomize_civilization_form(HWND hwnd) {
     const FormControls *form = controls();
-    int heritage = civilization_heritage_or_default(rnd(CIV_HERITAGE_COUNT));
-    int name_id = civilization_pick_unused_name_id_for_heritage(heritage);
-    char symbol_text[2] = {random_unused_symbol(), '\0'};
-    ui_worldgen_legacy_forms_set_text_utf8(
-        form->name_edit,
-        country_name_localized_for_heritage(heritage, name_id, ui_language));
+    UiWorldgenCivRandomizedForm randomized;
+    char symbol_text[2];
+    if (!ui_worldgen_civ_randomize_form(
+            ui_language, selected_civ_color, &randomized)) return;
+    symbol_text[0] = randomized.symbol;
+    symbol_text[1] = '\0';
+    ui_worldgen_legacy_forms_set_text_utf8(form->name_edit, randomized.name);
     ui_worldgen_legacy_forms_set_text_utf8(form->symbol_edit, symbol_text);
-    ui_worldgen_legacy_forms_write_int(form->military_edit, random_metric_value());
-    ui_worldgen_legacy_forms_write_int(form->logistics_edit, random_metric_value());
-    ui_worldgen_legacy_forms_write_int(form->governance_edit, random_metric_value());
-    ui_worldgen_legacy_forms_write_int(form->cohesion_edit, random_metric_value());
-    ui_worldgen_legacy_forms_write_int(form->production_edit, random_metric_value());
-    ui_worldgen_legacy_forms_write_int(form->commerce_edit, random_metric_value());
-    ui_worldgen_legacy_forms_write_int(form->innovation_edit, random_metric_value());
-    selected_civ_color = random_preview_civ_color();
-    selected_civ_color_index = -1;
+    ui_worldgen_legacy_forms_write_int(form->military_edit, randomized.metrics[WORLDGEN_METRIC_MILITARY]);
+    ui_worldgen_legacy_forms_write_int(form->logistics_edit, randomized.metrics[WORLDGEN_METRIC_LOGISTICS]);
+    ui_worldgen_legacy_forms_write_int(form->governance_edit, randomized.metrics[WORLDGEN_METRIC_GOVERNANCE]);
+    ui_worldgen_legacy_forms_write_int(form->cohesion_edit, randomized.metrics[WORLDGEN_METRIC_COHESION]);
+    ui_worldgen_legacy_forms_write_int(form->production_edit, randomized.metrics[WORLDGEN_METRIC_PRODUCTION]);
+    ui_worldgen_legacy_forms_write_int(form->commerce_edit, randomized.metrics[WORLDGEN_METRIC_COMMERCE]);
+    ui_worldgen_legacy_forms_write_int(form->innovation_edit, randomized.metrics[WORLDGEN_METRIC_INNOVATION]);
+    selected_civ_color = randomized.color;
+    selected_civ_color_index = randomized.selected_color_index;
     ui_invalidate_side_panel(hwnd);
 }
 

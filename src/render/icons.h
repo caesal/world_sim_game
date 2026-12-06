@@ -42,8 +42,31 @@ typedef enum {
     ICON_COUNT
 } IconId;
 
+typedef struct {
+    unsigned int attempts;
+    unsigned int decodes;
+    unsigned int draw_calls;
+    unsigned int fallback_draws;
+    unsigned int image_allocations;
+    unsigned int image_releases;
+    unsigned int texture_uploads;
+    unsigned int texture_hits;
+    unsigned int texture_allocations;
+    unsigned int texture_releases;
+    int loaded;
+    int width;
+    int height;
+    int has_alpha;
+} IconAssetDiagnostics;
+
 void draw_icon(HDC hdc, IconId icon, RECT rect, COLORREF fallback);
 void draw_icon_fit(HDC hdc, IconId icon, RECT rect, COLORREF fallback);
 void preload_icon(IconId icon);
+const char *icon_asset_path(IconId icon);
+int icon_asset_get_diagnostics(IconId icon, IconAssetDiagnostics *out);
+void icon_assets_get_totals(IconAssetDiagnostics *out);
+void icon_assets_release(void);
+void icon_assets_reset_for_tests(void);
+void icon_asset_validation_force_missing(IconId icon, int force_missing);
 
 #endif

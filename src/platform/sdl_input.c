@@ -4,15 +4,14 @@
 #include "core/render_snapshot.h"
 #include "game/game.h"
 #include "game/game_loop.h"
-#include "game/game_worldgen.h"
 #include "platform/sdl_country_input.h"
-#include "platform/sdl_worldgen_form.h"
+#include "platform/sdl_worldgen_input.h"
 #include "ui/color_picker.h"
 #include "ui/ui_l10n.h"
 #include "ui/ui_layout.h"
 #include "ui/pause_menu.h"
-#include "ui/ui_worldgen_layout.h"
-#include "world/world_gen.h"
+
+#include <string.h>
 
 static RECT client_rect(SDL_Window *window) {
     int w = WINDOW_W;
@@ -40,104 +39,6 @@ static void toggle_run(void) {
     if (!world_generated) return;
     auto_run = !auto_run;
     game_loop_reset();
-}
-
-static void generate_world(SdlMapRenderer *map) {
-    sdl_worldgen_form_deactivate();
-    sdl_worldgen_form_apply_initial_count();
-    game_request_new_world_with_progress(NULL);
-    sdl_render_invalidate_map(map);
-}
-
-static void sync_text_input(SDL_Window *window) {
-    RECT client;
-    WorldgenLayout layout;
-    RECT active;
-    SDL_Rect area;
-    int cursor;
-
-    if (!window) return;
-    if (!sdl_worldgen_form_active()) {
-        SDL_SetTextInputArea(window, NULL, 0);
-        SDL_StopTextInput(window);
-        return;
-    }
-    client = client_rect(window);
-    worldgen_layout_build(client, side_panel_w,
-                          worldgen_layout_clamp_scroll(client, side_panel_w, worldgen_scroll_offset), &layout);
-    SDL_StartTextInput(window);
-    if (!sdl_worldgen_form_active_rect(&layout, &active)) {
-        SDL_SetTextInputArea(window, NULL, 0);
-        return;
-    }
-    area.x = active.left;
-    area.y = active.top;
-    area.w = active.right - active.left;
-    area.h = active.bottom - active.top;
-    cursor = area.w > 8 ? area.w - 8 : 0;
-    SDL_SetTextInputArea(window, &area, cursor);
-}
-
-static void update_slider_value(RECT client, int slider_id, int mouse_x) {
-    WorldgenLayout layout;
-    WorldgenSliderLayout *slider;
-    int value;
-
-    worldgen_layout_build(client, side_panel_w, worldgen_scroll_offset, &layout);
-    if (slider_id < 0 || slider_id >= UI_SLIDER_COUNT) return;
-    slider = &layout.sliders[slider_id];
-    value = (mouse_x - slider->track.left) * 100 / max(1, slider->track.right - slider->track.left);
-    value = clamp(value, 0, 100);
-    switch (slider_id) {
-        case WORLD_SLIDER_OCEAN: ocean_slider = value; break;
-        case WORLD_SLIDER_CONTINENT: continent_slider = value; break;
-        case WORLD_SLIDER_RELIEF: relief_slider = value; break;
-        case WORLD_SLIDER_MOISTURE: moisture_slider = value; break;
-        case WORLD_SLIDER_DROUGHT: drought_slider = value; break;
-        case WORLD_SLIDER_VEGETATION: vegetation_slider = value; break;
-        case WORLD_SLIDER_BIAS_FOREST: bias_forest_slider = value; break;
-        case WORLD_SLIDER_BIAS_DESERT: bias_desert_slider = value; break;
-        case WORLD_SLIDER_BIAS_MOUNTAIN: bias_mountain_slider = value; break;
-        case WORLD_SLIDER_BIAS_WETLAND: bias_wetland_slider = value; break;
-        case UI_SLIDER_REGION_SIZE: region_size_slider = value; break;
-        default: break;
-    }
-}
-
-static int random_range(int min_value, int max_value) {
-    return min_value + rnd(max_value - min_value + 1);
-}
-
-static void randomize_physical_world(void) {
-    ocean_slider = random_range(25, 75);
-    continent_slider = random_range(10, 85);
-    relief_slider = random_range(20, 85);
-    moisture_slider = random_range(15, 85);
-    drought_slider = random_range(15, 85);
-    vegetation_slider = random_range(15, 85);
-}
-
-static void randomize_terrain_world(void) {
-    bias_forest_slider = random_range(20, 80);
-    bias_desert_slider = random_range(20, 80);
-    bias_mountain_slider = random_range(20, 80);
-    bias_wetland_slider = random_range(20, 80);
-    region_size_slider = random_range(15, 90);
-}
-
-static void randomize_civ_setup(void) {
-    sdl_worldgen_form_randomize();
-}
-
-static int world_slider_hit(RECT client, int x, int y) {
-    WorldgenLayout layout;
-    int i;
-    worldgen_layout_build(client, side_panel_w, worldgen_scroll_offset, &layout);
-    for (i = WORLD_SLIDER_OCEAN; i <= UI_SLIDER_REGION_SIZE; i++) {
-        if (worldgen_rect_visible(layout.viewport, layout.sliders[i].hit) &&
-            inside(layout.sliders[i].hit, x, y)) return i;
-    }
-    return -1;
 }
 
 static int debug_subtab_hit(RECT client, int x, int y) {
@@ -204,7 +105,6 @@ static void handle_left_down(SDL_Window *window, SdlMapRenderer *map, int x, int
     RECT client = client_rect(window);
     RECT legend = get_map_legend_toggle_rect(client);
     int i;
-    int slider;
 
     if (pause_menu_open) {
         int hit = pause_menu_hit_test(client, x, y);
@@ -222,93 +122,57 @@ static void handle_left_down(SDL_Window *window, SdlMapRenderer *map, int x, int
         return;
     }
     if (!IsRectEmpty(&legend) && inside(legend, x, y)) {
+        sdl_worldgen_input_deactivate(window, client);
         map_legend_collapsed = !map_legend_collapsed;
         return;
     }
     if (inside(get_language_button_rect(client), x, y)) {
+        sdl_worldgen_input_deactivate(window, client);
         ui_language = ui_language == UI_LANG_EN ? UI_LANG_ZH : UI_LANG_EN;
         return;
     }
     if (inside(get_reset_view_button_rect(client), x, y)) {
+        sdl_worldgen_input_deactivate(window, client);
         ui_map_view_reset();
         ui_map_view_clamp(client);
         return;
     }
     if (inside(get_play_button_rect(client), x, y)) {
+        sdl_worldgen_input_deactivate(window, client);
         toggle_run();
         return;
     }
     for (i = 0; i < SPEED_COUNT; i++) {
         if (inside(get_speed_button_rect(client, i), x, y)) {
+            sdl_worldgen_input_deactivate(window, client);
             speed_index = i;
             return;
         }
     }
     if (side_panel_handle_hit_test(client, x, y)) {
+        sdl_worldgen_input_deactivate(window, client);
         ui_toggle_side_panel(client);
         return;
     }
     if (!side_panel_collapsed) {
         for (i = 0; i < PANEL_TAB_COUNT; i++) {
             if (inside(get_panel_tab_rect(client, i), x, y)) {
+                sdl_worldgen_input_deactivate(window, client);
                 panel_tab = i;
-                sdl_worldgen_form_deactivate();
-                sync_text_input(window);
                 return;
             }
         }
     }
     if (!side_panel_collapsed && panel_tab == PANEL_WORLD) {
-        WorldgenLayout layout;
-        worldgen_layout_build(client, side_panel_w, worldgen_scroll_offset, &layout);
-        if (sdl_worldgen_form_click(&layout, x, y)) {
-            sync_text_input(window);
-            return;
-        }
-        sync_text_input(window);
         for (i = 0; i < MAP_DISPLAY_MODE_COUNT; i++) {
             if (inside(get_mode_button_rect(client, i), x, y)) {
+                sdl_worldgen_input_deactivate(window, client);
                 set_display_mode_index(i, map);
                 return;
             }
         }
-        for (i = 0; i < MAP_SIZE_COUNT; i++) {
-            if (inside(layout.map_size_buttons[i], x, y)) {
-                pending_map_size = i;
-                return;
-            }
-        }
-        if (worldgen_rect_visible(layout.viewport, layout.physical_random_button) &&
-            inside(layout.physical_random_button, x, y)) {
-            randomize_physical_world();
-            return;
-        }
-        if (worldgen_rect_visible(layout.viewport, layout.terrain_random_button) &&
-            inside(layout.terrain_random_button, x, y)) {
-            randomize_terrain_world();
-            return;
-        }
-        if (worldgen_rect_visible(layout.viewport, layout.civ_random_button) &&
-            inside(layout.civ_random_button, x, y)) {
-            randomize_civ_setup();
-            return;
-        }
-        if (worldgen_rect_visible(layout.viewport, layout.generate_row) &&
-            inside(layout.generate_row, x, y)) {
-            generate_world(map);
-            sync_text_input(window);
-            return;
-        }
-        if (inside(layout.civ_color_preview, x, y)) {
-            color_picker_open_setup(selected_civ_color);
-            return;
-        }
-        slider = world_slider_hit(client, x, y);
-        if (slider >= 0) {
-            dragging_slider = slider;
-            update_slider_value(client, slider, x);
-            return;
-        }
+        if (sdl_worldgen_input_mouse_down(
+                window, map, client, x, y)) return;
     }
     if (!side_panel_collapsed && panel_tab == PANEL_DEBUG && x >= client.right - side_panel_w) {
         int hit = debug_subtab_hit(client, x, y);
@@ -332,23 +196,23 @@ static void handle_left_down(SDL_Window *window, SdlMapRenderer *map, int x, int
         }
     }
     if (sdl_country_panel_click(client, x, y)) {
-        sdl_worldgen_form_deactivate();
-        sync_text_input(window);
+        sdl_worldgen_input_deactivate(window, client);
         return;
     }
     if (x >= client.right - side_panel_w - 4 && x <= client.right - side_panel_w + 4) {
+        sdl_worldgen_input_deactivate(window, client);
         dragging_panel = 1;
         return;
     }
     select_tile(client, x, y);
-    sdl_worldgen_form_deactivate();
-    sync_text_input(window);
+    sdl_worldgen_input_deactivate(window, client);
 }
 
 static void handle_right_down(SDL_Window *window, int x, int y) {
     RECT client = client_rect(window);
     if (pause_menu_open || x >= client.right - side_panel_w ||
         y < TOP_BAR_H || y > client.bottom - BOTTOM_BAR_H) return;
+    sdl_worldgen_input_deactivate(window, client);
     dragging_map = 1;
     map_interaction_preview = 1;
     last_mouse_x = x;
@@ -370,13 +234,16 @@ static void handle_motion(SDL_Window *window, SdlMapRenderer *map, int x, int y)
         last_mouse_x = x;
         last_mouse_y = y;
         ui_map_view_clamp(client);
-        sdl_render_invalidate_map(map);
     } else if (dragging_panel) {
         side_panel_w = clamp(client.right - x, MIN_SIDE_PANEL_W, MAX_SIDE_PANEL_W);
         side_panel_expanded_w = side_panel_w;
         ui_map_view_clamp(client);
+        sdl_worldgen_input_sync_text(window, client);
     } else if (dragging_slider >= 0) {
-        update_slider_value(client, dragging_slider, x);
+        return;
+    } else if (sdl_worldgen_input_mouse_move(
+                   window, map, client, x, y)) {
+        return;
     }
 }
 
@@ -387,11 +254,12 @@ static void handle_wheel(SDL_Window *window, SdlMapRenderer *map, float wheel_y,
     int steps = wheel_y > 0.0f ? 1 : -1;
     int tile_x_scaled;
     int tile_y_scaled;
+    (void)map;
 
     if (mouse_x >= client.right - side_panel_w) {
         if (panel_tab == PANEL_WORLD) {
-            worldgen_scroll_offset = worldgen_layout_clamp_scroll(
-                client, side_panel_w, worldgen_scroll_offset - steps * 72);
+            sdl_worldgen_input_wheel(
+                window, client, mouse_x, mouse_y, steps);
         }
         return;
     }
@@ -409,17 +277,16 @@ static void handle_wheel(SDL_Window *window, SdlMapRenderer *map, float wheel_y,
         ui_map_view_clamp(client);
     }
     map_interaction_preview = 1;
-    sdl_render_invalidate_map(map);
 }
 
-static void handle_key(SDL_Keycode key, int *quit, SdlMapRenderer *map) {
-    if (sdl_worldgen_form_active()) {
-        if (key == SDLK_ESCAPE) {
-            sdl_worldgen_form_deactivate();
-            return;
-        }
-        if (!pause_menu_open && sdl_worldgen_form_key(key)) return;
-    }
+static void handle_key(SDL_Window *window, SDL_Keycode key,
+                       SDL_Keymod modifiers, int repeat, int *quit,
+                       SdlMapRenderer *map) {
+    RECT client = client_rect(window);
+    if (repeat && key == SDLK_F5) return;
+    if (sdl_worldgen_input_key(
+            window, map, client, key, modifiers)) return;
+    if (repeat) return;
     if (key == SDLK_Q) {
         *quit = 1;
     } else if (key == SDLK_ESCAPE) {
@@ -427,53 +294,170 @@ static void handle_key(SDL_Keycode key, int *quit, SdlMapRenderer *map) {
             color_picker_close();
             return;
         }
-        sdl_worldgen_form_deactivate();
+        sdl_worldgen_input_deactivate(window, client);
         pause_menu_open = !pause_menu_open;
         auto_run = 0;
     } else if (!pause_menu_open && key == SDLK_SPACE) {
         toggle_run();
-    } else if (!pause_menu_open && (key == SDLK_F5 || key == SDLK_R)) {
-        generate_world(map);
     } else if (!pause_menu_open && key == SDLK_L) {
+        sdl_worldgen_input_deactivate(window, client);
         ui_language = ui_language == UI_LANG_ZH ? UI_LANG_EN : UI_LANG_ZH;
-    } else if (!pause_menu_open && key >= SDLK_1 && key <= SDLK_5) {
+    } else if (!pause_menu_open && key >= SDLK_1 &&
+               key < SDLK_1 + MAP_DISPLAY_MODE_COUNT) {
         set_display_mode_index((int)(key - SDLK_1), map);
     }
+}
+
+static void clear_global_pointer_state(int clear_hover) {
+    dragging_map = 0;
+    dragging_panel = 0;
+    dragging_slider = -1;
+    map_interaction_preview = 0;
+    if (clear_hover) {
+        hover_x = -1;
+        hover_y = -1;
+    }
+}
+
+static void cancel_color_picker_pointer(RECT client, int clear_hover) {
+    if (!color_picker_active()) return;
+    color_picker_mouse_up(NULL);
+    if (clear_hover) {
+        color_picker_mouse_move(
+            NULL, client, client.left - 1, client.top - 1);
+    }
+}
+
+static void cancel_pointer_state(
+    SDL_Window *window, RECT client, int clear_hover) {
+    cancel_color_picker_pointer(client, clear_hover);
+    sdl_worldgen_input_cancel_pointer(window, clear_hover);
+    clear_global_pointer_state(clear_hover);
+}
+
+static void cleanup_input_state(SDL_Window *window) {
+    RECT client = client_rect(window);
+    sdl_worldgen_input_window_focus_lost(window, client);
+    cancel_color_picker_pointer(client, 1);
+    clear_global_pointer_state(1);
+}
+
+void sdl_input_generation_lifecycle_reset(
+    SdlInputGenerationLifecycle *lifecycle) {
+    if (lifecycle) memset(lifecycle, 0, sizeof(*lifecycle));
+}
+
+int sdl_input_generation_lifecycle_note(
+    SdlInputGenerationLifecycle *lifecycle, SDL_Window *window,
+    const SDL_Event *event) {
+    RECT client;
+    if (!lifecycle || !event) return 0;
+    if (event->type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+        lifecycle->focus_lost = 1;
+    } else if (event->type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+        lifecycle->mouse_leave = 1;
+    } else if (event->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        lifecycle->mouse_up = 1;
+    } else if (event->type == SDL_EVENT_WINDOW_RESIZED ||
+               event->type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) {
+        client = client_rect(window);
+        lifecycle->resized = 1;
+        lifecycle->width = client.right - client.left;
+        lifecycle->height = client.bottom - client.top;
+    } else {
+        return 0;
+    }
+    return 1;
+}
+
+void sdl_input_generation_lifecycle_reconcile(
+    SDL_Window *window, SdlMapRenderer *map,
+    SdlInputGenerationLifecycle *lifecycle) {
+    RECT client;
+    (void)map;
+    if (!lifecycle) return;
+    client = client_rect(window);
+    if (lifecycle->resized && lifecycle->width > 0 &&
+        lifecycle->height > 0) {
+        client.right = lifecycle->width;
+        client.bottom = lifecycle->height;
+    }
+    if (lifecycle->focus_lost) {
+        cleanup_input_state(window);
+    } else {
+        if (lifecycle->mouse_leave) {
+            sdl_worldgen_input_mouse_leave(window, client);
+            cancel_pointer_state(window, client, 1);
+        }
+        if (lifecycle->mouse_up) {
+            cancel_pointer_state(window, client, 0);
+        }
+    }
+    if (lifecycle->resized) {
+        ui_side_panel_apply_state(client);
+        ui_map_view_clamp(client);
+        sdl_worldgen_input_resize(window, client);
+    }
+    sdl_input_generation_lifecycle_reset(lifecycle);
 }
 
 void sdl_input_handle_event(const SDL_Event *event, SDL_Window *window,
                             SdlMapRenderer *map, int *quit) {
     if (!event || !quit) return;
-    if (event->type == SDL_EVENT_QUIT) {
+    sdl_worldgen_input_reconcile_capture(window);
+    if (event->type == SDL_EVENT_QUIT ||
+        event->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+        cleanup_input_state(window);
         *quit = 1;
+    } else if (event->type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+        cleanup_input_state(window);
     } else if (event->type == SDL_EVENT_WINDOW_RESIZED) {
         RECT client = client_rect(window);
         ui_side_panel_apply_state(client);
-        worldgen_scroll_offset = worldgen_layout_clamp_scroll(client, side_panel_w, worldgen_scroll_offset);
-        sync_text_input(window);
-    } else if (event->type == SDL_EVENT_KEY_DOWN && !event->key.repeat) {
-        handle_key(event->key.key, quit, map);
-        sync_text_input(window);
+        sdl_worldgen_input_resize(window, client);
+    } else if (event->type == SDL_EVENT_KEY_DOWN) {
+        handle_key(window, event->key.key, event->key.mod,
+                   event->key.repeat, quit, map);
+    } else if (event->type == SDL_EVENT_TEXT_EDITING) {
+        sdl_worldgen_input_text_editing(
+            window, client_rect(window), event->edit.text,
+            event->edit.start, event->edit.length);
     } else if (event->type == SDL_EVENT_TEXT_INPUT) {
-        if (sdl_worldgen_form_text_input(event->text.text)) sync_text_input(window);
+        sdl_worldgen_input_text(
+            window, client_rect(window), event->text.text);
     } else if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button == SDL_BUTTON_LEFT) {
         handle_left_down(window, map, (int)event->button.x, (int)event->button.y, quit);
     } else if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN && event->button.button == SDL_BUTTON_RIGHT) {
         handle_right_down(window, (int)event->button.x, (int)event->button.y);
-    } else if (event->type == SDL_EVENT_MOUSE_BUTTON_UP) {
-        if (color_picker_active()) color_picker_mouse_up(NULL);
+    } else if (event->type == SDL_EVENT_MOUSE_BUTTON_UP &&
+               event->button.button == SDL_BUTTON_LEFT) {
+        int handled = 0;
+        if (color_picker_active()) {
+            color_picker_mouse_up(NULL);
+            handled = 1;
+        } else {
+            handled = sdl_worldgen_input_mouse_up(
+                window, map, client_rect(window),
+                (int)event->button.x, (int)event->button.y);
+        }
+        if (!handled) {
+            dragging_panel = 0;
+            dragging_slider = -1;
+            if (!dragging_map) map_interaction_preview = 0;
+        }
+    } else if (event->type == SDL_EVENT_MOUSE_BUTTON_UP &&
+               event->button.button == SDL_BUTTON_RIGHT && dragging_map) {
         dragging_map = 0;
-        dragging_panel = 0;
-        dragging_slider = -1;
         map_interaction_preview = 0;
     } else if (event->type == SDL_EVENT_MOUSE_MOTION) {
         handle_motion(window, map, (int)event->motion.x, (int)event->motion.y);
-        sync_text_input(window);
     } else if (event->type == SDL_EVENT_MOUSE_WHEEL) {
-        float mx;
-        float my;
-        SDL_GetMouseState(&mx, &my);
-        handle_wheel(window, map, event->wheel.y, (int)mx, (int)my);
-        sync_text_input(window);
+        handle_wheel(window, map, event->wheel.y,
+                     (int)event->wheel.mouse_x, (int)event->wheel.mouse_y);
+    } else if (event->type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+        hover_x = -1;
+        hover_y = -1;
+        sdl_worldgen_input_mouse_leave(window, client_rect(window));
     }
+    if (*quit) cleanup_input_state(window);
 }

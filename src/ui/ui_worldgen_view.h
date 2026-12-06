@@ -1,7 +1,7 @@
 #ifndef WORLD_SIM_UI_WORLDGEN_VIEW_H
 #define WORLD_SIM_UI_WORLDGEN_VIEW_H
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 #include "ui/ui_worldgen_panel_layout.h"
 #include "ui/ui_worldgen_layout.h"

@@ -1,7 +1,10 @@
 #include "ui/ui_worldgen_random.h"
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "platform/platform_types.h"
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 static unsigned int ui_worldgen_rng_state;
 
@@ -10,9 +13,16 @@ static unsigned int ui_worldgen_random_next(void) {
     unsigned int value;
     if (!ui_worldgen_rng_state) {
         QueryPerformanceCounter(&counter);
+#ifdef _WIN32
         ui_worldgen_rng_state =
             (unsigned int)counter.LowPart ^ (unsigned int)counter.HighPart ^
             GetTickCount() ^ (GetCurrentProcessId() * 1103515245u);
+#else
+        ui_worldgen_rng_state =
+            (unsigned int)counter.QuadPart ^
+            (unsigned int)((uint64_t)counter.QuadPart >> 32) ^
+            GetTickCount() ^ ((unsigned int)getpid() * 1103515245u);
+#endif
         if (!ui_worldgen_rng_state) ui_worldgen_rng_state = 0x9e3779b9u;
     }
     value = ui_worldgen_rng_state;
@@ -71,4 +81,3 @@ UiWorldgenFieldMask ui_worldgen_randomize_all(void) {
 void ui_worldgen_random_validation_set_state(unsigned int state) {
     ui_worldgen_rng_state = state ? state : 0x9e3779b9u;
 }
-

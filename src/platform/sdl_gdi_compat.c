@@ -4,22 +4,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-static struct SdlGdiObject stock_null_brush = {
-    SDL_GDI_BRUSH, 1, 0, 0, 0, 0, 0, 1, RGB(0, 0, 0), NULL
-};
-static struct SdlGdiObject stock_gray_brush = {
-    SDL_GDI_BRUSH, 1, 0, 0, 0, 0, 0, 0, RGB(128, 128, 128), NULL
-};
-static struct SdlGdiObject default_brush = {
-    SDL_GDI_BRUSH, 1, 0, 0, 0, 0, 0, 0, RGB(255, 255, 255), NULL
-};
-static struct SdlGdiObject default_pen = {
-    SDL_GDI_PEN, 1, 0, 0, 1, 0, 0, 0, RGB(255, 255, 255), NULL
-};
-static struct SdlGdiObject default_font = {
-    SDL_GDI_FONT, 1, 0, 0, 15, 0, FW_NORMAL, 0, RGB(0, 0, 0), NULL
-};
+static struct SdlGdiObject stock_null_brush = {SDL_GDI_BRUSH, 1, 0, 0, 0, 0, 0, 1, RGB(0, 0, 0), NULL};
+static struct SdlGdiObject stock_gray_brush = {SDL_GDI_BRUSH, 1, 0, 0, 0, 0, 0, 0, RGB(128, 128, 128), NULL};
+static struct SdlGdiObject stock_black_brush = {SDL_GDI_BRUSH, 1, 0, 0, 0, 0, 0, 0, RGB(0, 0, 0), NULL};
+static struct SdlGdiObject default_brush = {SDL_GDI_BRUSH, 1, 0, 0, 0, 0, 0, 0, RGB(255, 255, 255), NULL};
+static struct SdlGdiObject default_pen = {SDL_GDI_PEN, 1, 0, 0, 1, 0, 0, 0, RGB(255, 255, 255), NULL};
+static struct SdlGdiObject stock_black_pen = {SDL_GDI_PEN, 1, 0, 0, 1, 0, 0, 0, RGB(0, 0, 0), NULL};
+static struct SdlGdiObject stock_null_pen = {SDL_GDI_PEN, 1, 0, 0, 1, 0, 0, 1, RGB(0, 0, 0), NULL};
+static struct SdlGdiObject default_font = {SDL_GDI_FONT, 1, 0, 0, 15, 0, FW_NORMAL, 0, RGB(0, 0, 0), NULL};
 static struct SdlGdiContext root_context;
+static HWND capture_hwnd;
 
 static SDL_Rect sdl_rect_from_rect(RECT rect) {
     SDL_Rect out = {rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top};
@@ -49,12 +43,12 @@ static void set_draw_color(SDL_Renderer *renderer, COLORREF color, int alpha) {
 }
 
 static void apply_clip(HDC hdc) {
+    SDL_Rect clip;
     if (!hdc || hdc->memory || !hdc->renderer) return;
-    if (IsRectEmpty(&hdc->clip)) SDL_SetRenderClipRect(hdc->renderer, NULL);
-    else {
-        SDL_Rect clip = sdl_rect_from_rect(hdc->clip);
-        SDL_SetRenderClipRect(hdc->renderer, &clip);
-    }
+    clip = sdl_rect_from_rect(hdc->clip);
+    if (clip.w < 0) clip.w = 0;
+    if (clip.h < 0) clip.h = 0;
+    SDL_SetRenderClipRect(hdc->renderer, &clip);
 }
 
 HDC sdl_gdi_begin(SDL_Renderer *renderer, SdlText *text, RECT client) {
@@ -181,9 +175,22 @@ HGDIOBJ SelectObject(HDC hdc, HGDIOBJ object) {
     return old;
 }
 
+HGDIOBJ GetCurrentObject(HDC hdc, UINT object_type) {
+    if (!hdc) return NULL;
+    if (object_type == OBJ_FONT) return (HGDIOBJ)hdc->font;
+    return NULL;
+}
+
 HGDIOBJ GetStockObject(int object_id) {
     if (object_id == NULL_BRUSH) return (HGDIOBJ)&stock_null_brush;
+    if (object_id == HOLLOW_BRUSH) return (HGDIOBJ)&stock_null_brush;
+    if (object_id == NULL_PEN) return (HGDIOBJ)&stock_null_pen;
+    if (object_id == BLACK_PEN) return (HGDIOBJ)&stock_black_pen;
+    if (object_id == BLACK_BRUSH) return (HGDIOBJ)&stock_black_brush;
     if (object_id == GRAY_BRUSH) return (HGDIOBJ)&stock_gray_brush;
+    if (object_id == DC_PEN) return (HGDIOBJ)&default_pen;
+    if (object_id == DC_BRUSH) return (HGDIOBJ)&default_brush;
+    if (object_id == DEFAULT_GUI_FONT) return (HGDIOBJ)&default_font;
     return (HGDIOBJ)&default_brush;
 }
 
@@ -244,19 +251,21 @@ static unsigned int pixel_to_argb(unsigned int pixel, int alpha) {
            ((pixel >> 8) & 0xff) << 8 | (pixel & 0xff);
 }
 
-int BitBlt(HDC dst, int x, int y, int width, int height, HDC src, int sx, int sy, DWORD rop) {
+int StretchBlt(HDC dst, int x, int y, int width, int height, HDC src,
+               int sx, int sy, int sw, int sh, DWORD rop) {
     SDL_Texture *texture;
     unsigned int *tmp;
     int row, col;
     SDL_FRect dr;
     (void)rop;
     if (!dst || !src || !src->bitmap || !src->bitmap->pixels || width <= 0 || height <= 0) return 0;
+    if (sw <= 0 || sh <= 0) return 0;
     if (dst->memory) return 0;
     tmp = (unsigned int *)malloc((size_t)width * (size_t)height * sizeof(unsigned int));
     if (!tmp) return 0;
     for (row = 0; row < height; row++) {
         for (col = 0; col < width; col++) {
-            int px = sx + col, py = sy + row;
+            int px = sx + col * sw / width, py = sy + row * sh / height;
             unsigned int p = 0;
             if (px >= 0 && py >= 0 && px < src->bitmap->width && py < src->bitmap->height)
                 p = src->bitmap->pixels[py * src->bitmap->width + px];
@@ -274,22 +283,26 @@ int BitBlt(HDC dst, int x, int y, int width, int height, HDC src, int sx, int sy
     return 1;
 }
 
+int BitBlt(HDC dst, int x, int y, int width, int height, HDC src, int sx, int sy, DWORD rop) {
+    return StretchBlt(dst, x, y, width, height, src, sx, sy, width, height, rop);
+}
+
 int TransparentBlt(HDC dst, int x, int y, int width, int height, HDC src,
                    int sx, int sy, int sw, int sh, COLORREF transparent) {
-    (void)transparent; (void)sw; (void)sh;
-    return BitBlt(dst, x, y, width, height, src, sx, sy, SRCCOPY);
+    (void)transparent;
+    return StretchBlt(dst, x, y, width, height, src, sx, sy, sw, sh, SRCCOPY);
 }
 
 int AlphaBlend(HDC dst, int x, int y, int width, int height, HDC src,
                int sx, int sy, int sw, int sh, BLENDFUNCTION blend) {
-    (void)sx; (void)sy; (void)sw; (void)sh;
+    int ok = 1;
     if (dst && dst->renderer) SDL_SetRenderDrawBlendMode(dst->renderer, SDL_BLENDMODE_BLEND);
     if (src && src->bitmap && src->bitmap->pixels) {
-        BitBlt(dst, x, y, width, height, src, 0, 0, SRCCOPY);
+        ok = StretchBlt(dst, x, y, width, height, src, sx, sy, sw, sh, SRCCOPY);
     }
     if (dst && dst->renderer) SDL_SetRenderDrawBlendMode(dst->renderer, SDL_BLENDMODE_NONE);
     (void)blend;
-    return 1;
+    return ok;
 }
 
 int SaveDC(HDC hdc) {
@@ -339,6 +352,22 @@ int SelectClipRgn(HDC hdc, HRGN region) {
 int SetStretchBltMode(HDC hdc, int mode) { (void)hdc; return mode; }
 int SetBrushOrgEx(HDC hdc, int x, int y, void *point) { (void)hdc; (void)x; (void)y; (void)point; return 1; }
 
+COLORREF SetDCBrushColor(HDC hdc, COLORREF color) {
+    COLORREF old = hdc && hdc->brush ? hdc->brush->color : RGB(255, 255, 255);
+    if (hdc && hdc->brush) hdc->brush->color = color;
+    return old;
+}
+
+COLORREF GetDCBrushColor(HDC hdc) {
+    return hdc && hdc->brush ? hdc->brush->color : RGB(255, 255, 255);
+}
+
+COLORREF SetDCPenColor(HDC hdc, COLORREF color) {
+    COLORREF old = hdc && hdc->pen ? hdc->pen->color : RGB(255, 255, 255);
+    if (hdc && hdc->pen) hdc->pen->color = color;
+    return old;
+}
+
 int MoveToEx(HDC hdc, int x, int y, POINT *old_point) {
     if (!hdc) return 0;
     if (old_point) *old_point = hdc->pen_pos;
@@ -363,12 +392,30 @@ int Polyline(HDC hdc, const POINT *points, int count) {
     return 1;
 }
 
+int Polygon(HDC hdc, const POINT *points, int count) {
+    if (!Polyline(hdc, points, count)) return 0;
+    if (count > 1) LineTo(hdc, points[0].x, points[0].y);
+    return 1;
+}
+
+int Arc(HDC hdc, int left, int top, int right, int bottom,
+        int start_x, int start_y, int end_x, int end_y) {
+    (void)start_x; (void)start_y; (void)end_x; (void)end_y;
+    return Ellipse(hdc, left, top, right, bottom);
+}
+
 int Rectangle(HDC hdc, int left, int top, int right, int bottom) {
     RECT rect = {left, top, right, bottom};
     if (!hdc) return 0;
     if (hdc->brush && !hdc->brush->is_null) FillRect(hdc, &rect, hdc->brush);
     if (hdc->pen) FrameRect(hdc, &rect, (HBRUSH)hdc->pen);
     return 1;
+}
+
+int RoundRect(HDC hdc, int left, int top, int right, int bottom, int ellipse_w, int ellipse_h) {
+    (void)ellipse_w;
+    (void)ellipse_h;
+    return Rectangle(hdc, left, top, right, bottom);
 }
 
 int Ellipse(HDC hdc, int left, int top, int right, int bottom) {
@@ -403,8 +450,50 @@ BOOL GetClientRect(HWND hwnd, RECT *rect) {
 }
 HDC GetDC(HWND hwnd) { (void)hwnd; return CreateCompatibleDC(NULL); }
 int ReleaseDC(HWND hwnd, HDC hdc) { (void)hwnd; return DeleteDC(hdc); }
-HWND SetCapture(HWND hwnd) { return hwnd; }
-BOOL ReleaseCapture(void) { return TRUE; }
+HWND SetCapture(HWND hwnd) { HWND old = capture_hwnd; capture_hwnd = hwnd; return old; }
+HWND GetCapture(void) { return capture_hwnd; }
+BOOL ReleaseCapture(void) { capture_hwnd = NULL; return TRUE; }
+BOOL MessageBeep(UINT type) { (void)type; return TRUE; }
+UINT_PTR SetTimer(HWND hwnd, UINT_PTR timer_id, UINT elapsed_ms, TIMERPROC callback) {
+    (void)hwnd;
+    (void)elapsed_ms;
+    (void)callback;
+    return timer_id ? timer_id : 1;
+}
+BOOL KillTimer(HWND hwnd, UINT_PTR timer_id) { (void)hwnd; (void)timer_id; return TRUE; }
+BOOL GdiFlush(void) { return TRUE; }
+int OffsetRect(RECT *rect, int dx, int dy) {
+    if (!rect) return FALSE;
+    rect->left += dx;
+    rect->right += dx;
+    rect->top += dy;
+    rect->bottom += dy;
+    return TRUE;
+}
+int PatBlt(HDC hdc, int x, int y, int width, int height, DWORD rop) {
+    RECT rect = {x, y, x + width, y + height};
+    HBRUSH brush;
+    (void)rop;
+    brush = CreateSolidBrush(RGB(0, 0, 0));
+    if (!brush) return FALSE;
+    FillRect(hdc, &rect, brush);
+    DeleteObject((HGDIOBJ)brush);
+    return TRUE;
+}
+int SetTextCharacterExtra(HDC hdc, int extra) { (void)hdc; (void)extra; return 0; }
+BOOL SetPixelV(HDC hdc, int x, int y, COLORREF color) {
+    if (!hdc || !clip_contains(hdc, x, y)) return FALSE;
+    if (hdc->memory && hdc->bitmap && hdc->bitmap->pixels) {
+        hdc->bitmap->pixels[y * hdc->bitmap->width + x] =
+            ((unsigned int)GetRValue(color) << 16) |
+            ((unsigned int)GetGValue(color) << 8) | GetBValue(color);
+        return TRUE;
+    }
+    if (!hdc->renderer) return FALSE;
+    set_draw_color(hdc->renderer, color, 255);
+    SDL_RenderPoint(hdc->renderer, (float)x, (float)y);
+    return TRUE;
+}
 short GetKeyState(int key) {
     (void)key;
     return 0;

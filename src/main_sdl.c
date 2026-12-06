@@ -1,4 +1,6 @@
 #include "platform/sdl_app.h"
+#include "platform/sdl_asset_probe.h"
+#include "platform/sdl_worldgen_interaction_probe.h"
 #include "core/game_state.h"
 #include "core/render_snapshot.h"
 #include "core/state_lock.h"
@@ -55,6 +57,13 @@ static int run_sdl_tech10_smoke(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && argv[1] && strcmp(argv[1], "--asset-probe") == 0) {
+        return sdl_asset_probe_run(argc > 2 ? argv[2] : NULL);
+    }
+    if (argc > 1 && argv[1] &&
+        strcmp(argv[1], "--worldgen-interaction-probe") == 0) {
+        return sdl_worldgen_interaction_probe_run();
+    }
     if (argc > 1 && argv[1] && strcmp(argv[1], "--smoke") == 0) return run_sdl_smoke();
     if (argc > 1 && argv[1] && strcmp(argv[1], "--smoke-tech10") == 0) return run_sdl_tech10_smoke();
     if (argc > 1 && argv[1] && strcmp(argv[1], "--render-smoke") == 0) {

@@ -9,6 +9,33 @@ static SDL_Color sdl_color(COLORREF c) {
     return out;
 }
 
+static RECT intersect_text_rect(RECT left, RECT right) {
+    RECT out = {max(left.left, right.left), max(left.top, right.top),
+                min(left.right, right.right), min(left.bottom, right.bottom)};
+    if (out.right < out.left) out.right = out.left;
+    if (out.bottom < out.top) out.bottom = out.top;
+    return out;
+}
+
+static int render_text_texture(HDC hdc, SDL_Texture *texture, RECT bounds,
+                               const RECT *text_clip) {
+    RECT visible;
+    SDL_FRect source;
+    SDL_FRect destination;
+    if (!hdc || !hdc->renderer || !texture) return 0;
+    visible = intersect_text_rect(bounds, hdc->clip);
+    if (text_clip) visible = intersect_text_rect(visible, *text_clip);
+    if (visible.right <= visible.left || visible.bottom <= visible.top)
+        return 1;
+    source = (SDL_FRect){(float)(visible.left - bounds.left),
+                         (float)(visible.top - bounds.top),
+                         (float)(visible.right - visible.left),
+                         (float)(visible.bottom - visible.top)};
+    destination = (SDL_FRect){(float)visible.left, (float)visible.top,
+                              source.w, source.h};
+    return SDL_RenderTexture(hdc->renderer, texture, &source, &destination);
+}
+
 TTF_Font *sdl_gdi_font_for(HDC hdc) {
     int height = hdc && hdc->font ? abs(hdc->font->width) : 15;
     if (!hdc || !hdc->text) return NULL;
@@ -42,7 +69,7 @@ int sdl_gdi_wide_to_utf8(const WCHAR *src, int len, char *dst, int dst_len) {
 void sdl_gdi_draw_text_utf8(HDC hdc, TTF_Font *font, int x, int y, const char *utf8) {
     SDL_Surface *surface;
     SDL_Texture *texture;
-    SDL_FRect dst;
+    RECT bounds;
 
     if (!hdc || !hdc->renderer || !font || !utf8 || !utf8[0]) return;
     surface = TTF_RenderText_Blended(font, utf8, strlen(utf8), sdl_color(hdc->text_color));
@@ -52,11 +79,8 @@ void sdl_gdi_draw_text_utf8(HDC hdc, TTF_Font *font, int x, int y, const char *u
         SDL_DestroySurface(surface);
         return;
     }
-    dst.x = (float)x;
-    dst.y = (float)y;
-    dst.w = (float)surface->w;
-    dst.h = (float)surface->h;
-    SDL_RenderTexture(hdc->renderer, texture, NULL, &dst);
+    bounds = (RECT){x, y, x + surface->w, y + surface->h};
+    render_text_texture(hdc, texture, bounds, NULL);
     SDL_DestroyTexture(texture);
     SDL_DestroySurface(surface);
 }
@@ -96,28 +120,80 @@ int GetTextExtentPoint32W(HDC hdc, const WCHAR *text, int len, SIZE *size) {
     return 1;
 }
 
+BOOL GetTextMetricsA(HDC hdc, TEXTMETRICA *metrics) {
+    if (!metrics) return FALSE;
+    metrics->tmHeight = hdc && hdc->font ? max(12, abs(hdc->font->width)) : 16;
+    return TRUE;
+}
+
+BOOL GetTextMetricsW(HDC hdc, TEXTMETRICW *metrics) {
+    if (!metrics) return FALSE;
+    metrics->tmHeight = hdc && hdc->font ? max(12, abs(hdc->font->width)) : 16;
+    return TRUE;
+}
+
 int DrawTextW(HDC hdc, const WCHAR *text, int len, RECT *rect, UINT format) {
     char utf8[1024];
-    SIZE size;
+    TTF_Font *font;
+    SDL_Surface *surface;
+    SDL_Texture *texture;
+    RECT bounds;
+    TTF_HorizontalAlignment old_alignment;
+    TTF_HorizontalAlignment alignment = TTF_HORIZONTAL_ALIGN_LEFT;
+    int text_width = 0;
+    int text_height = 0;
+    int max_width;
+    int wrapped;
     int x;
     int y;
 
-    if (!rect) return 0;
+    if (!hdc || !rect) return 0;
     sdl_gdi_wide_to_utf8(text, len, utf8, sizeof(utf8));
-    GetTextExtentPoint32W(hdc, text, len, &size);
+    font = sdl_gdi_font_for(hdc);
+    if (!font || !utf8[0]) return 0;
+    max_width = max(1, rect->right - rect->left);
+    wrapped = (format & DT_WORDBREAK) || strchr(utf8, '\n') != NULL;
+    if (wrapped) {
+        TTF_GetStringSizeWrapped(font, utf8, strlen(utf8), max_width,
+                                 &text_width, &text_height);
+    } else {
+        TTF_GetStringSize(font, utf8, strlen(utf8),
+                          &text_width, &text_height);
+    }
     if (format & DT_CALCRECT) {
-        int max_w = max(1, rect->right - rect->left);
-        int lines = (format & DT_WORDBREAK) ? max(1, (size.cx + max_w - 1) / max_w) : 1;
-        rect->right = rect->left + min(size.cx, max_w);
-        rect->bottom = rect->top + max(size.cy, 18) * lines;
+        rect->right = rect->left + (wrapped ? min(text_width, max_width) : text_width);
+        rect->bottom = rect->top + text_height;
         return rect->bottom - rect->top;
     }
+    if (!hdc->renderer) return 0;
+    if (format & DT_CENTER) alignment = TTF_HORIZONTAL_ALIGN_CENTER;
+    else if (format & DT_RIGHT) alignment = TTF_HORIZONTAL_ALIGN_RIGHT;
+    old_alignment = TTF_GetFontWrapAlignment(font);
+    if (wrapped) TTF_SetFontWrapAlignment(font, alignment);
+    surface = wrapped ?
+        TTF_RenderText_Blended_Wrapped(font, utf8, strlen(utf8),
+                                       sdl_color(hdc->text_color), max_width) :
+        TTF_RenderText_Blended(font, utf8, strlen(utf8),
+                               sdl_color(hdc->text_color));
+    if (wrapped) TTF_SetFontWrapAlignment(font, old_alignment);
+    if (!surface) return 0;
+    texture = SDL_CreateTextureFromSurface(hdc->renderer, surface);
+    if (!texture) {
+        SDL_DestroySurface(surface);
+        return 0;
+    }
     x = rect->left;
-    if (format & DT_CENTER) x = rect->left + (rect->right - rect->left - size.cx) / 2;
-    else if (format & DT_RIGHT) x = rect->right - size.cx;
-    y = (format & DT_VCENTER) ? rect->top + (rect->bottom - rect->top - size.cy) / 2 : rect->top;
-    sdl_gdi_draw_text_utf8(hdc, sdl_gdi_font_for(hdc), x, y, utf8);
-    return 1;
+    if (format & DT_CENTER)
+        x = rect->left + (rect->right - rect->left - surface->w) / 2;
+    else if (format & DT_RIGHT) x = rect->right - surface->w;
+    y = (format & DT_VCENTER) ?
+        rect->top + (rect->bottom - rect->top - surface->h) / 2 : rect->top;
+    bounds = (RECT){x, y, x + surface->w, y + surface->h};
+    render_text_texture(hdc, texture, bounds, rect);
+    text_height = surface->h;
+    SDL_DestroyTexture(texture);
+    SDL_DestroySurface(surface);
+    return text_height;
 }
 
 int DrawTextA(HDC hdc, const char *text, int len, RECT *rect, UINT format) {

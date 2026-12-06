@@ -7,6 +7,26 @@ if errorlevel 1 exit /b %errorlevel%
 
 gcc -O2 -Wall -Wextra -finput-charset=UTF-8 -fexec-charset=UTF-8 -I. -Isrc ^
   src\main.c ^
+  src\platform\platform_resource.c ^
+  src\platform\platform_image.c ^
+  src\platform\sdl_asset_probe.c ^
+  src\platform\sdl_render_map_texture.c ^
+  src\platform\sdl_worldgen_interaction_probe.c ^
+  src\platform\sdl_worldgen_interaction_probe_corrections.c ^
+  src\platform\sdl_worldgen_interaction_probe_followup.c ^
+  src\platform\sdl_worldgen_interaction_probe_render_followup.c ^
+  src\platform\sdl_worldgen_interaction_probe_events.c ^
+  src\platform\sdl_worldgen_interaction_probe_runtime.c ^
+  src\platform\sdl_worldgen_interaction_probe_targets.c ^
+  src\platform\sdl_worldgen_probe_harness.c ^
+  src\platform\sdl_utf8_edit.c ^
+  src\platform\sdl_single_line_editor.c ^
+  src\platform\sdl_worldgen_civ_form.c ^
+  src\platform\sdl_worldgen_focus.c ^
+  src\platform\sdl_worldgen_form_edit.c ^
+  src\platform\sdl_worldgen_form_render.c ^
+  src\platform\sdl_worldgen_input.c ^
+  src\platform\sdl_worldgen_progress_host.c ^
   src\game\game.c ^
   src\game\game_loop.c ^
   src\game\game_player_actions.c ^
@@ -351,6 +371,7 @@ src\sim\diplomacy_year.c ^
   src\render\render_world_static_prewarm.c ^
   src\render\render_ocean_assets.c ^
   src\render\worldgen_ui_assets.c ^
+  src\render\worldgen_ui_assets_apple.c ^
   src\render\worldgen_ui_surface_cache.c ^
   src\render\panel_worldgen_controls.c ^
   src\render\render_ocean_decoration_rules.c ^
@@ -492,9 +513,12 @@ src\sim\diplomacy_year.c ^
   src\ui\ui_pressed_state.c ^
   src\ui\ui_wheel.c ^
   src\ui\ui_worldgen_config_adapter.c ^
+  src\ui\ui_worldgen_civ_random.c ^
   src\ui\ui_worldgen_command.c ^
+  src\ui\ui_worldgen_command_core.c ^
   src\ui\ui_worldgen_control_state.c ^
   src\ui\ui_worldgen_input.c ^
+  src\ui\ui_worldgen_interaction.c ^
   src\ui\ui_worldgen_panel_layout.c ^
   src\ui\ui_worldgen_random.c ^
   src\ui\ui_worldgen_view.c ^
