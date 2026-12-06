@@ -10,7 +10,7 @@ world-generation behavior or become simulation inputs.
 |---|---:|---|---|
 | `landmass_ocean_xy.png` | 1254x1254 | Physical XY plane background | `A899BF93CCD02C6CEEF91E42D1149280D7009D300DD152649B49D743D5CADB31` |
 | `relief_profile.png` | 2048x768 | Elevation-range profile background | `606B5ED532612A0CE2D93AC9B189B20C928D34D6F2A6AC625EBE952100764596` |
-| `climate_biome_envelope.png` | 1536x1024 | Temperature/humidity tendency background | `9AD0368E91D26C132D8DB7DF3CBDD7F939ACD8A1A192DF8E01869A8C059F7927` |
+| `climate_biome_envelope.png` | 1536x1024 | Temperature/humidity tendency background | `69B287E46011218F0B8B967BD59D3222AAF57BB0ABCA75C942676C840975BB06` |
 | `river_density_atlas.png` | 2172x724 | Five river-density examples | `D2DCE9CA704C65D2D54301B92238B711169E22B821E58CD96F2945CB7B988535` |
 | `natural_region_scale_atlas.png` | 2048x768 | Five natural-region-scale examples | `F67217DC3263478090DF64923871FAAB68E63C3BD15399BC2F513BB02406CB0F` |
 
