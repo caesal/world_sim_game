@@ -36,7 +36,11 @@ typedef struct {
     int resource_pressure;
     int expansion_need;
     int expansion_threshold;
+    int raw_expansion_desire;
     int expansion_desire;
+    int stability_expansion_penalty;
+    int stability_gate_mode;
+    int stability_blocked;
     int tech_expansion_percent;
     int claim_cooldown_months;
     int months_until_next_claim;
@@ -53,6 +57,7 @@ int expansion_need_for_civ(int civ_id, int resource_score);
 int expansion_threshold_for_civ(int civ_id);
 int expansion_resource_score_for_civ(int civ_id);
 int expansion_civ_months_until_claim(int civ_id);
+int expansion_civ_next_claim_month_index(int civ_id);
 ExpansionAIDiagnostics expansion_ai_diagnostics(int civ_id, int resource_score);
 const char *expansion_last_reason(int civ_id);
 

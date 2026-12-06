@@ -27,7 +27,7 @@ void sdl_world_generate_default(int civs_requested, int map_size) {
     bias_wetland_slider = config.bias_wetland;
     pending_map_size = map_size;
     initial_civ_count = clamp(civs_requested, 0, MAX_CIVS);
-    game_request_new_world_with_callbacks(NULL, NULL);
+    game_request_new_world_with_progress(NULL);
 }
 
 int sdl_world_step_months(int months) {

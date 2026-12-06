@@ -1,5 +1,6 @@
 #include "render/panel_debug.h"
 #include "render/contour_paths.h"
+#include "render/panel_debug_controls.h"
 #include "render/panel_debug_perf.h"
 #include "render/plague_visual.h"
 #include "render/render_context.h"
@@ -8,6 +9,8 @@
 #include "game/game_loop.h"
 #include "sim/expansion.h"
 #include "sim/sea_lanes.h"
+#include "ui/ui_clay_primitives.h"
+#include "ui/ui_clay_widgets.h"
 #include "ui/ui_widgets.h"
 #include <stdio.h>
 #include <string.h>
@@ -18,12 +21,10 @@ static RECT event_scroll_track;
 static RECT event_scroll_thumb;
 static RECT event_clear_highlight_rect;
 static RECT debug_subtab_rects[DEBUG_SUBTAB_COUNT];
-static RECT debug_mode_rects[MAP_DISPLAY_MODE_COUNT];
 static RECT event_country_hit_rects[64];
 static int event_country_hit_civs[64];
 static int event_country_hit_uids[64];
 static int debug_subtab_rects_valid = 0;
-static int debug_mode_rects_valid = 0;
 static int event_filter_rects_valid = 0;
 static int event_log_rect_valid = 0;
 static int event_top_rect_valid = 0;
@@ -35,29 +36,20 @@ static int event_clear_highlight_valid = 0;
 static int event_country_hit_count = 0;
 static const RenderSnapshot *debug_snapshot(void) { return render_context_snapshot(); }
 static int debug_event_count(void) {
-    const RenderSnapshot *snapshot = debug_snapshot();
-    return snapshot ? snapshot->event_count : 0;
+    return event_log_count;
 }
 static int debug_event_total_entries(void) {
-    const RenderSnapshot *snapshot = debug_snapshot();
-    return snapshot ? snapshot->event_total_entries : 0;
+    return event_log_total_entries;
 }
 static EventLogType debug_event_type(int index) {
-    const RenderSnapshot *snapshot = debug_snapshot();
-    return snapshot ? render_snapshot_event_get_type(snapshot, index) : EVENT_TYPE_GENERIC;
+    return event_log_get_type(index);
 }
 static int debug_event_entry(int index, EventLogEntry *out) {
-    const RenderSnapshot *snapshot = debug_snapshot();
-    return snapshot ? render_snapshot_event_get_entry(snapshot, index, out) : 0;
+    return event_log_get_entry(index, out);
 }
 static void debug_event_text(int index, char *out, size_t out_size) {
-    const RenderSnapshot *snapshot = debug_snapshot();
     if (!out || out_size == 0) return;
-    if (snapshot) {
-        snprintf(out, out_size, "%s", render_snapshot_event_text(snapshot, index, ui_language));
-    } else {
-        out[0] = '\0';
-    }
+    event_log_format_entry(index, ui_language, out, out_size);
 }
 static const char *filter_label(int index) {
     static const char *labels_en[DEBUG_EVENT_FILTER_COUNT] = {
@@ -80,12 +72,9 @@ int debug_panel_subtab_hit_test(RECT client, int mouse_x, int mouse_y) {
     return -1;
 }
 int debug_panel_map_mode_hit_test(RECT client, int mouse_x, int mouse_y) {
-    int i;
     (void)client;
-    if (!debug_mode_rects_valid || debug_subtab != DEBUG_SUBTAB_MAP_LOG) return -1;
-    for (i = 0; i < MAP_DISPLAY_MODE_COUNT; i++) {
-        if (point_in_rect(debug_mode_rects[i], mouse_x, mouse_y)) return i;
-    }
+    (void)mouse_x;
+    (void)mouse_y;
     return -1;
 }
 static RECT event_filter_button_rect(int index) {
@@ -152,13 +141,14 @@ void debug_panel_event_log_top(void) {
     debug_event_log_frozen = 0;
     debug_event_log_seen_total = debug_event_total_entries();
 }
-static int event_matches_filter(int index) {
-    EventLogType type = debug_event_type(index);
-    switch (clamp(debug_event_filter, 0, DEBUG_EVENT_FILTER_COUNT - 1)) {
+static int event_type_matches_filter(EventLogType type, int filter) {
+    switch (clamp(filter, 0, DEBUG_EVENT_FILTER_COUNT - 1)) {
         case DEBUG_EVENT_FILTER_EXPANSION_ROUTES:
             return type == EVENT_TYPE_EXPANSION_CLAIMED ||
                    type == EVENT_TYPE_DEEP_SEA_ROUTE_CREATED ||
-                   type == EVENT_TYPE_DEEP_SEA_ROUTE_FAILED;
+                   type == EVENT_TYPE_DEEP_SEA_ROUTE_FAILED ||
+                   type == EVENT_TYPE_WORLD_TECH_AGE_FIRST ||
+                   type == EVENT_TYPE_WORLD_DEEP_SEA_FIRST;
         case DEBUG_EVENT_FILTER_WAR_DIPLOMACY:
             return type == EVENT_TYPE_WAR_STARTED ||
                    type == EVENT_TYPE_WAR_FRONT_SEVERED ||
@@ -176,7 +166,22 @@ static int event_matches_filter(int index) {
                    type == EVENT_TYPE_VASSAL_SELF_COLLAPSE_RELEASED ||
                    type == EVENT_TYPE_VASSAL_ANNEXED ||
                    type == EVENT_TYPE_DIPLOMACY_PEACE ||
-                   type == EVENT_TYPE_DIPLOMACY_TENSE;
+                   type == EVENT_TYPE_DIPLOMACY_TENSE ||
+                   type == EVENT_TYPE_DIPLOMACY_ALLIANCE ||
+                   type == EVENT_TYPE_DIPLOMACY_ALLIANCE_ENDED ||
+                   type == EVENT_TYPE_DIPLOMACY_ALLIANCE_UNION ||
+                   type == EVENT_TYPE_ALLIANCE_CREATED ||
+                   type == EVENT_TYPE_ALLIANCE_DISSOLVED ||
+                   type == EVENT_TYPE_ALLIANCE_MEMBER_JOINED ||
+                   type == EVENT_TYPE_ALLIANCE_MEMBER_REMOVED ||
+                   type == EVENT_TYPE_ALLIANCE_MILITARY_UPGRADED ||
+                   type == EVENT_TYPE_ALLIANCE_MILITARY_DOWNGRADED ||
+                   type == EVENT_TYPE_ALLIANCE_WAR_STARTED ||
+                   type == EVENT_TYPE_ALLIANCE_WAR_ENDED ||
+                   type == EVENT_TYPE_WAR_FORCED_ALLIANCE_EXIT ||
+                   type == EVENT_TYPE_TREASURY_INDEMNITY ||
+                   type == EVENT_TYPE_STABILITY_PROJECT ||
+                   type == EVENT_TYPE_MERCENARIES_HIRED;
         case DEBUG_EVENT_FILTER_COLLAPSE_PLAGUE:
             return type == EVENT_TYPE_COLLAPSE_SUCCEEDED ||
                    type == EVENT_TYPE_COLLAPSE_FAILED ||
@@ -195,6 +200,14 @@ static int event_matches_filter(int index) {
         default:
             return 1;
     }
+}
+
+int debug_panel_probe_event_type_matches_filter(int type, int filter) {
+    return event_type_matches_filter((EventLogType)type, filter);
+}
+
+static int event_matches_filter(int index) {
+    return event_type_matches_filter(debug_event_type(index), debug_event_filter);
 }
 static void debug_row(HDC hdc, UiCursor *cursor, const char *label, const char *value, COLORREF color) {
     char text[256];
@@ -215,10 +228,12 @@ static void draw_event_filters(HDC hdc, UiCursor *cursor) {
         RECT button = {cursor->x + i * (w + gap), row.top,
                        i == DEBUG_EVENT_FILTER_COUNT - 1 ? cursor->x + cursor->width :
                        cursor->x + i * (w + gap) + w, row.bottom};
+        UiClayState state = ui_clay_state_for_rect(button, hover_x, hover_y,
+                                                   i == debug_event_filter, 0);
         event_filter_rects[i] = button;
-        fill_rect(hdc, button, i == debug_event_filter ? RGB(87, 93, 78) : ui_theme_color(UI_COLOR_PANEL_SOFT));
+        ui_clay_draw_tab(hdc, button, state);
         draw_text_rect(hdc, button, filter_label(i), ui_theme_color(UI_COLOR_TEXT),
-                       DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
+                       DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
     cursor->y += 8;
 }
@@ -234,33 +249,18 @@ static void draw_debug_subtabs(HDC hdc, UiCursor *cursor) {
         RECT r = {cursor->x + i * (w + gap), row.top,
                   i == DEBUG_SUBTAB_COUNT - 1 ? cursor->x + cursor->width : cursor->x + i * (w + gap) + w,
                   row.bottom};
+        UiClayState state = ui_clay_state_for_rect(r, hover_x, hover_y, i == debug_subtab, 0);
         debug_subtab_rects[i] = r;
-        fill_rect(hdc, r, i == debug_subtab ? RGB(77, 80, 68) : ui_theme_color(UI_COLOR_PANEL_SOFT));
+        ui_clay_draw_tab(hdc, r, state);
         draw_text_rect(hdc, r, tr(en[i], zh[i]), ui_theme_color(UI_COLOR_TEXT),
-                       DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
+                       DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
     cursor->y += 10;
 }
 static void draw_debug_map_layers(HDC hdc, UiCursor *cursor) {
-    const char *names_en[MAP_DISPLAY_MODE_COUNT] = {"Political", "Geography", "Climate", "Regions", "Routes"};
-    const char *names_zh[MAP_DISPLAY_MODE_COUNT] = {"政治", "地理", "气候", "区域", "航道潜力网"};
-    RECT row;
-    int i;
-    int gap = 5;
-    int w = (cursor->width - gap * (MAP_DISPLAY_MODE_COUNT - 1)) / MAP_DISPLAY_MODE_COUNT;
     ui_section(hdc, cursor, tr("Map Layers", "地图图层"));
-    row = ui_take_rect(cursor, 28);
-    debug_mode_rects_valid = 1;
-    for (i = 0; i < MAP_DISPLAY_MODE_COUNT; i++) {
-        RECT button = {cursor->x + i * (w + gap), row.top,
-                       i == MAP_DISPLAY_MODE_COUNT - 1 ? cursor->x + cursor->width : cursor->x + i * (w + gap) + w,
-                       row.bottom};
-        debug_mode_rects[i] = button;
-        fill_rect(hdc, button, MAP_DISPLAY_MODES[i] == display_mode ? RGB(87, 93, 78) : ui_theme_color(UI_COLOR_PANEL_SOFT));
-        draw_text_rect(hdc, button, tr(names_en[i], names_zh[i]), ui_theme_color(UI_COLOR_TEXT),
-                       DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
-    }
-    cursor->y += 10;
+    ui_row_text(hdc, cursor, tr("Controls", "控件"),
+                tr("Use the top toolbar map-view buttons.", "使用顶部工具栏地图视图按钮。"));
 }
 static int matching_event_count(void) {
     int i;
@@ -297,6 +297,25 @@ static void draw_event_country_chip(HDC hdc, RECT *line, int civ_id, const Event
     add_event_country_hit(chip, civ_id, snapshot->uid);
     line->left = chip.right + 6;
 }
+static void draw_event_alliance_chip(HDC hdc, RECT *line, const EventLogEntry *entry) {
+    char text[96];
+    SIZE size;
+    RECT chip;
+    Color32 color;
+    if (!entry || (entry->type != EVENT_TYPE_WAR_FORCED_ALLIANCE_EXIT &&
+                   entry->type != EVENT_TYPE_DIPLOMACY_ALLIANCE_UNION) ||
+        line->left >= line->right - 18) return;
+    color = entry->type == EVENT_TYPE_WAR_FORCED_ALLIANCE_EXIT && entry->param_b ?
+            (Color32)entry->param_b : RGB(76, 64, 128);
+    event_log_alliance_snapshot_name(entry, ui_language, text, sizeof(text));
+    measure_text_utf8(hdc, text, &size);
+    chip = (RECT){line->left, line->top, min(line->left + size.cx + 20, line->right), line->top + 22};
+    if (chip.right <= chip.left + 10) return;
+    fill_rect_alpha(hdc, chip, color, 112);
+    draw_text_rect(hdc, (RECT){chip.left + 6, chip.top, chip.right - 6, chip.bottom}, text,
+                   readable_text_color(color), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    line->left = chip.right + 6;
+}
 static void draw_event_country_chips(HDC hdc, RECT line, const EventLogEntry *entry) {
     int ids[3];
     int i;
@@ -310,6 +329,7 @@ static void draw_event_country_chips(HDC hdc, RECT line, const EventLogEntry *en
         else if (i == 1) draw_event_country_chip(hdc, &line, ids[i], &entry->target_snapshot);
         else draw_event_country_chip(hdc, &line, ids[i], &entry->param_a_snapshot);
     }
+    draw_event_alliance_chip(hdc, &line, entry);
 }
 static int event_card_height(HDC hdc, int index, int width) {
     char text[EVENT_LOG_LEN * 3];
@@ -328,7 +348,7 @@ static int draw_event_card(HDC hdc, UiCursor *cursor, int index) {
     debug_event_entry(index, &entry);
     if (cursor->y > cursor->bottom - h) return 0;
     card = ui_take_rect(cursor, h);
-    fill_rect(hdc, card, ui_theme_color(UI_COLOR_PANEL_SOFT));
+    ui_clay_draw_card(hdc, card, UI_CLAY_STATE_NORMAL);
     body = (RECT){card.left + 8, card.top + 30, card.right - 8, card.bottom - 5};
     draw_event_country_chips(hdc, (RECT){card.left + 8, card.top + 5, card.right - 8, card.top + 27}, &entry);
     draw_text_rect(hdc, body, text, ui_theme_color(UI_COLOR_TEXT),
@@ -368,8 +388,9 @@ static void draw_recent_events(HDC hdc, UiCursor *cursor) {
     event_top_rect = (RECT){cursor->x + cursor->width - 58, cursor->y - 29,
                             cursor->x + cursor->width, cursor->y - 7};
     event_top_rect_valid = 1;
-    fill_rect(hdc, event_top_rect, debug_event_log_frozen ? RGB(87, 93, 78) : ui_theme_color(UI_COLOR_PANEL_SOFT));
-    draw_center_text(hdc, event_top_rect, tr("Top", "顶部"), ui_theme_color(UI_COLOR_TEXT));
+    ui_clay_draw_pill_button(hdc, event_top_rect, tr("Top", "顶部"),
+                             ui_clay_state_for_rect(event_top_rect, hover_x, hover_y,
+                                                    debug_event_log_frozen, 0));
     if (!debug_event_log_frozen) {
         debug_event_log_scroll_offset = 0;
         debug_event_log_seen_total = debug_event_total_entries();
@@ -388,8 +409,8 @@ static void draw_recent_events(HDC hdc, UiCursor *cursor) {
                  ui_language == UI_LANG_ZH ? highlight->name_zh : highlight->name_en);
         draw_text_rect(hdc, (RECT){row.left, row.top, clear.left - 6, row.bottom}, status,
                        RGB(255, 238, 190), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-        fill_rect(hdc, clear, RGB(87, 93, 78));
-        draw_center_text(hdc, clear, tr("Clear", "清除"), ui_theme_color(UI_COLOR_TEXT));
+        ui_clay_draw_pill_button(hdc, clear, tr("Clear", "清除"),
+                                 ui_clay_state_for_rect(clear, hover_x, hover_y, 0, 0));
         event_clear_highlight_rect = clear;
         event_clear_highlight_valid = 1;
     }
@@ -422,7 +443,6 @@ void draw_debug_panel(HDC hdc, RECT client, int x, HFONT title_font, HFONT body_
     RECT clip;
     int saved;
     debug_subtab_rects_valid = 0;
-    debug_mode_rects_valid = 0;
     event_filter_rects_valid = 0;
     event_log_rect_valid = 0;
     event_top_rect_valid = 0;
@@ -448,6 +468,7 @@ void draw_debug_panel(HDC hdc, RECT client, int x, HFONT title_font, HFONT body_
              game_loop_actual_ms_per_month(), game_loop_pending_months());
     ui_row_text(hdc, &cursor, tr("Measured", "实测"),
                 game_loop_actual_ms_per_month() > 0 ? text : tr("No sample yet", "暂无样本"));
+    draw_debug_plague_perf_controls(hdc, &cursor);
     draw_debug_performance_panel(hdc, &cursor);
     if (selected_civ >= 0 && debug_snapshot() && selected_civ < debug_snapshot()->civ_count) {
         const SnapshotCiv *civ = &debug_snapshot()->civs[selected_civ];

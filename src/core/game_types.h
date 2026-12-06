@@ -4,7 +4,9 @@
 #include <stddef.h>
 
 #include "constants.h"
+#include "event_log_types.h"
 #include "platform/platform_types.h"
+#include "plague_event_types.h"
 #include "world_types.h"
 #include "sim_types.h"
 
@@ -65,7 +67,7 @@ typedef struct {
 } GameState;
 
 extern Tile world[MAX_MAP_H][MAX_MAP_W];
-extern RiverPath river_paths[MAX_RIVER_PATHS];
+extern RiverPath *river_paths;
 extern MaritimeRoute maritime_routes[MAX_MARITIME_ROUTES];
 extern Civilization civs[MAX_CIVS];
 extern City cities[MAX_CITIES];
@@ -123,8 +125,15 @@ extern int country_detail_scroll_offset;
 extern int country_sort_column;
 extern int country_sort_descending;
 extern int country_detail_subtab;
+extern int country_decision_subtab;
 extern int country_detail_scroll_offsets[8];
 extern int country_diplomacy_view;
+extern int selected_alliance_id;
+extern int alliance_list_scroll_offset;
+extern int alliance_detail_scroll_offset;
+extern int alliance_detail_subtab;
+extern int alliance_detail_scroll_offsets[ALLIANCE_DETAIL_TAB_STORAGE_COUNT];
+extern int alliance_member_sort_column;
 extern int debug_subtab;
 extern int debug_system_scroll_offset;
 extern int debug_event_filter;
@@ -145,49 +154,6 @@ extern char event_log[EVENT_LOG_COUNT][EVENT_LOG_LEN];
 extern int event_log_count;
 extern int event_log_next;
 extern int event_log_total_entries;
-
-typedef enum {
-    EVENT_TYPE_GENERIC,
-    EVENT_TYPE_EXPANSION_CLAIMED,
-    EVENT_TYPE_WAR_STARTED,
-    EVENT_TYPE_WAR_FRONT_SEVERED,
-    EVENT_TYPE_BATTLE_RESOLVED,
-    EVENT_TYPE_TRUCE_SIGNED,
-    EVENT_TYPE_COLLAPSE_SUCCEEDED,
-    EVENT_TYPE_COLLAPSE_FAILED,
-    EVENT_TYPE_PLAGUE_STARTED,
-    EVENT_TYPE_PLAGUE_SPREAD,
-    EVENT_TYPE_PLAGUE_ENDED,
-    EVENT_TYPE_VASSAL_CREATED,
-    EVENT_TYPE_VASSAL_RELEASED,
-    EVENT_TYPE_VASSAL_TRANSFERRED,
-    EVENT_TYPE_VASSAL_PEACEFUL_INDEPENDENCE,
-    EVENT_TYPE_VASSAL_INDEPENDENCE_WAR,
-    EVENT_TYPE_VASSAL_COLLAPSE_INDEPENDENCE,
-    EVENT_TYPE_VASSAL_SELF_COLLAPSE_RELEASED,
-    EVENT_TYPE_VASSAL_ANNEXED,
-    EVENT_TYPE_PERFORMANCE_THROTTLED,
-    EVENT_TYPE_PERFORMANCE_SLOW_CALL,
-    EVENT_TYPE_SCHEDULER_YIELD,
-    EVENT_TYPE_WORLD_GENERATION_NOTICE,
-    EVENT_TYPE_DISORDER_CHANGED,
-    EVENT_TYPE_DEBUG_NOTICE,
-    EVENT_TYPE_DEEP_SEA_ROUTE_CREATED,
-    EVENT_TYPE_DEEP_SEA_ROUTE_FAILED,
-    EVENT_TYPE_CIVIL_UNREST_TRIGGERED,
-    EVENT_TYPE_ENCLAVE_JOINED,
-    EVENT_TYPE_ENCLAVE_INDEPENDENT,
-    EVENT_TYPE_ENCLAVE_FAILED,
-    EVENT_TYPE_CIV_CREATED,
-    EVENT_TYPE_DIPLOMACY_PEACE,
-    EVENT_TYPE_DIPLOMACY_TENSE
-} EventLogType;
-
-typedef enum {
-    EVENT_SEVERITY_INFO,
-    EVENT_SEVERITY_WARNING,
-    EVENT_SEVERITY_DANGER
-} EventLogSeverity;
 
 typedef struct {
     int uid;
@@ -215,6 +181,7 @@ typedef struct {
     EventCivSnapshot civ_snapshot;
     EventCivSnapshot target_snapshot;
     EventCivSnapshot param_a_snapshot;
+    PlagueEventPayload plague;
     char raw_message[EVENT_LOG_LEN];
 } EventLogEntry;
 
@@ -232,16 +199,24 @@ void event_log_push(const char *text);
 void event_log_push_structured(EventLogType type, EventLogSeverity severity, int civ_id,
                                int target_id, int region_id, int city_id,
                                int param_a, int param_b, const char *raw_message);
+int event_log_push_structured_id(EventLogType type, EventLogSeverity severity, int civ_id,
+                                 int target_id, int region_id, int city_id,
+                                 int param_a, int param_b, const char *raw_message);
+int event_log_push_plague_event(EventLogType type, EventLogSeverity severity,
+                                const PlagueEventPayload *payload);
 void event_log_clear(void);
 const char *event_log_get(int index);
 void event_log_format_entry(int index, int language, char *out, size_t out_size);
 void event_log_format_entry_data(const EventLogEntry *entry, int language, char *out, size_t out_size);
+void event_log_alliance_snapshot_name(const EventLogEntry *entry, int language, char *out, size_t out_size);
 EventLogType event_log_get_type(int index);
 int event_log_get_entry(int index, EventLogEntry *out);
 int event_log_entry_involves_civ(const EventLogEntry *entry, int civ_id);
 int event_log_entry_involves_civ_uid(const EventLogEntry *entry, int civ_id, int civ_uid);
 int event_log_recent_for_civ_uid(int civ_id, int civ_uid, int index, EventLogEntry *out);
 int event_log_recent_count_for_civ_uid(int civ_id, int civ_uid);
+void event_log_copy_save_state(EventLogEntry *entries, int max_entries, int *count, int *next, int *total);
+void event_log_restore_save_state(const EventLogEntry *entries, int count, int next, int total);
 COLORREF blend_color(COLORREF base, COLORREF overlay, int percent);
 int point_in_rect(RECT rect, int x, int y);
 void map_size_dimensions(int size, int *out_w, int *out_h);

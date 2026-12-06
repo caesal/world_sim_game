@@ -1,28 +1,38 @@
 #include "core/render_snapshot.h"
-
 #include "core/dirty_flags.h"
+#include "core/game_types.h"
+#include "core/profiler.h"
+#include "core/render_snapshot_events.h"
+#include "core/render_snapshot_cache.h"
+#include "core/render_snapshot_civs.h"
 #include "core/render_snapshot_keys.h"
+#include "core/render_snapshot_profile.h"
+#include "core/render_snapshot_plague.h"
+#include "core/render_snapshot_river.h"
+#include "core/render_snapshot_sections.h"
+#include "core/render_snapshot_wind.h"
 #include "core/state_lock.h"
 #include "data/province_names.h"
+#include "platform/platform_atomic.h"
 #include "sim/collapse.h"
 #include "sim/civilization_slots.h"
 #include "sim/decision_snapshot.h"
 #include "sim/diplomacy.h"
+#include "sim/disorder.h"
+#include "sim/fragmentation_diag.h"
 #include "sim/maritime.h"
-#include "sim/plague.h"
 #include "sim/population.h"
+#include "sim/plague_state.h"
 #include "sim/regions.h"
 #include "sim/simulation.h"
 #include "sim/technology.h"
 #include "sim/vassal.h"
 #include "sim/war.h"
 #include "sim/war_front.h"
-#include "platform/platform_atomic.h"
 #include "world/terrain_query.h"
 
 #include <stdio.h>
 #include <string.h>
-
 static RenderSnapshot buffers[3];
 static volatile LONG front_index;
 static volatile LONG refs[3];
@@ -33,14 +43,15 @@ static volatile LONG skipped_publish_count;
 static volatile LONG throttled_publish_count;
 static volatile LONG last_skip_reason;
 static int initialized;
+enum { SNAPSHOT_SKIP_NONE = 0, SNAPSHOT_SKIP_THROTTLED = 1, SNAPSHOT_SKIP_NO_BACK_BUFFER = 2, SNAPSHOT_SKIP_LOCK_BUSY = 3, SNAPSHOT_SKIP_RIVER_COPY = 4 };
+#define SNAPSHOT_BASE_MIN_INTERVAL_MS 125
+#define PROFILE_SECTION(section, code) do { DWORD _s = GetTickCount(); code; \
+    render_snapshot_profile_record_section(section, (int)(GetTickCount() - _s), 1); } while (0)
+#define PROFILE_SKIP(section) render_snapshot_profile_record_section(section, 0, 0)
 
-enum {
-    SNAPSHOT_SKIP_NONE = 0,
-    SNAPSHOT_SKIP_THROTTLED = 1,
-    SNAPSHOT_SKIP_NO_BACK_BUFFER = 2
-};
-
-#define SNAPSHOT_MIN_INTERVAL_MS 50
+static int snapshot_min_interval_ms(void) {
+    return SNAPSHOT_BASE_MIN_INTERVAL_MS;
+}
 
 static int choose_back_buffer(void) {
     int front = (int)front_index;
@@ -50,7 +61,6 @@ static int choose_back_buffer(void) {
     }
     return -1;
 }
-
 static void copy_tiles(RenderSnapshot *snapshot) {
     int x;
     int y;
@@ -75,135 +85,42 @@ static void copy_tiles(RenderSnapshot *snapshot) {
     }
 }
 
-static void copy_civs(RenderSnapshot *snapshot) {
-    int i;
-    snapshot->civ_count = clamp(civ_count, 0, MAX_CIVS);
-    for (i = 0; i < snapshot->civ_count; i++) {
-        SnapshotCiv *dst = &snapshot->civs[i];
-        Civilization *src = &civs[i];
-        dst->alive = src->alive;
-        dst->id = i;
-        dst->uid = src->uid;
-        dst->color = src->color;
-        dst->symbol = src->symbol;
-        dst->population = src->population;
-        dst->army = src->military;
-        dst->current_soldiers = war_current_soldiers_for_civ(i);
-        dst->aggression = src->aggression;
-        dst->expansion = src->expansion;
-        dst->defense = src->defense;
-        dst->culture = src->culture;
-        dst->governance = src->governance;
-        dst->cohesion = src->cohesion;
-        dst->production = src->production;
-        dst->military = src->military;
-        dst->commerce = src->commerce;
-        dst->logistics = src->logistics;
-        dst->innovation = src->innovation;
-        dst->adaptation = src->adaptation;
-        dst->tech_stage = src->tech_stage;
-        dst->tech_progress = src->tech_progress;
-        dst->tech_stage_progress_percent = technology_stage_progress_percent(i);
-        dst->tech_months_to_next = technology_months_to_next(i);
-        dst->tech_required_months = technology_required_months_for_civ(i);
-        dst->tech_expansion_percent = technology_expansion_percent(i);
-        dst->tech_resource_percent = technology_resource_percent(i);
-        dst->tech_progress_percent = technology_progress_percent(i);
-        dst->disorder = src->disorder;
-        dst->disorder_resource = src->disorder_resource;
-        dst->disorder_plague = src->disorder_plague;
-        dst->disorder_migration = src->disorder_migration;
-        dst->disorder_stability = src->disorder_stability;
-        dst->disorder_last_pressure = src->disorder_last_pressure;
-        dst->disorder_last_recovery = src->disorder_last_recovery;
-        dst->disorder_last_net = src->disorder_last_net;
-        dst->disorder_last_pressure_x10 = src->disorder_last_pressure_x10;
-        dst->disorder_last_recovery_x10 = src->disorder_last_recovery_x10;
-        dst->disorder_last_net_x10 = src->disorder_last_net_x10;
-        dst->disorder_last_base_recovery_x10 = src->disorder_last_base_recovery_x10;
-        dst->disorder_last_governance_recovery_x10 = src->disorder_last_governance_recovery_x10;
-        dst->disorder_last_cohesion_recovery_x10 = src->disorder_last_cohesion_recovery_x10;
-        dst->disorder_last_peace_recovery_x10 = src->disorder_last_peace_recovery_x10;
-        dst->disorder_last_condition_recovery_x10 = src->disorder_last_condition_recovery_x10;
-        dst->disorder_last_plague_decay = src->disorder_last_plague_decay;
-        dst->disorder_last_war_decay = src->disorder_last_war_decay;
-        dst->disorder_last_migration_decay = src->disorder_last_migration_decay;
-        dst->collapse_grace_months = src->collapse_grace_months;
-        dst->plague_random_immunity_months = src->plague_random_immunity_months;
-        dst->plague_active_count = plague_civ_active_count(i);
-        dst->plague_months_left = plague_civ_months_left(i);
-        dst->plague_peak_severity = plague_civ_peak_severity(i);
-        dst->plague_deaths_total = plague_civ_deaths_total(i);
-        dst->war_active = war_active_for_civ(i);
-        dst->war_deployed_soldiers = war_deployed_soldiers_for_civ(i);
-        dst->war_available_reserve = war_available_reserve_for_civ(i);
-        dst->war_front_count = war_front_count_for_civ(i);
-        dst->vassal_governance_disorder = vassal_governance_disorder(i);
-        dst->vassal_callable_soldiers = vassal_callable_soldiers(i);
-        dst->vassal_resource_tribute = vassal_estimated_resource_tribute_from(i);
-        dst->collapse_can_trigger = collapse_can_trigger(i);
-        dst->collapse_block_reason = collapse_block_reason(i);
-        snprintf(dst->collapse_last_reason, sizeof(dst->collapse_last_reason), "%s", collapse_last_reason(i));
-        dst->capital_city = src->capital_city;
-        dst->overlord = vassal_overlord(i);
-        dst->vassal_count = vassal_direct_count(i);
-        dst->name_id = src->name_id;
-        dst->summary = summarize_country(i);
-        dst->population_summary = population_country_summary(i);
-        {
-            DecisionSnapshot decision;
-            decision_snapshot_for_civ(i, &decision);
-            dst->decision = decision;
-            dst->decision_expansion_weight = decision.expansion_weight; dst->decision_war_weight = decision.war_weight;
-            dst->decision_stability_weight = decision.stability_weight;
-            dst->decision_next_expansion_months = decision.next_expansion_months;
-            snprintf(dst->main_intent, sizeof(dst->main_intent), "%s", decision.main_intent ? decision.main_intent : "");
-            snprintf(dst->decision_expansion_reason, sizeof(dst->decision_expansion_reason), "%s", decision.expansion_reason ? decision.expansion_reason : "");
-            snprintf(dst->decision_war_reason, sizeof(dst->decision_war_reason), "%s", decision.war_reason ? decision.war_reason : "");
-            dst->decision.main_intent = dst->main_intent; dst->decision.expansion_reason = dst->decision_expansion_reason;
-            dst->decision.war_reason = dst->decision_war_reason;
-        }
-        snprintf(dst->name_en, sizeof(dst->name_en), "%s",
-                 civilization_display_name_for_language(i, 0));
-        snprintf(dst->name_zh, sizeof(dst->name_zh), "%s",
-                 civilization_display_name_for_language(i, 1));
-    }
-}
-
-static void copy_diplomacy(RenderSnapshot *snapshot) {
+static int copy_diplomacy(RenderSnapshot *snapshot, int key) {
     int a, b;
+    int complete = 1;
     for (a = 0; a < snapshot->civ_count; a++) {
         for (b = 0; b < snapshot->civ_count; b++) {
-            DiplomacyRelation rel = diplomacy_relation(a, b);
-            ActiveWar war = war_state_between(a, b);
-            SnapshotDiplomacyRelation *dst = &snapshot->relations[a][b];
-            SnapshotWar *w = &snapshot->wars[a][b];
-            dst->state = rel.state; dst->relation_score = rel.relation_score;
-            dst->border_tension = rel.border_tension; dst->trade_fit = rel.trade_fit;
-            dst->resource_conflict = rel.resource_conflict; dst->truce_years_left = rel.truce_years_left; dst->truce_initial_years = rel.truce_initial_years;
-            dst->border_length = rel.border_length; dst->natural_barrier = rel.natural_barrier;
-            dst->years_known = rel.years_known; dst->vassal_years = rel.vassal_years;
-            dst->easing_years = rel.easing_years; dst->contact_kind = rel.contact_kind;
-            dst->years_distant_known = rel.years_distant_known; dst->overlord = rel.overlord; dst->vassal = rel.vassal;
-            dst->last_war_winner = rel.last_war_winner; dst->last_war_loser = rel.last_war_loser;
-            dst->last_war_result = rel.last_war_result;
-            w->active = war.active; w->attacker = war.attacker; w->defender = war.defender;
-            w->soldiers_a = war.soldiers_a; w->soldiers_b = war.soldiers_b;
-            w->casualties_a = war.casualties_a; w->casualties_b = war.casualties_b;
-            w->support_casualties_a = war.support_casualties_a; w->support_casualties_b = war.support_casualties_b;
-            w->wins_a = war.wins_a; w->wins_b = war.wins_b; w->years = war.years;
-            snapshot->war_front_flags[a][b] = war_front_flags(a, b);
-            snapshot->war_peace_pressure[a][b] = war_peace_pressure_between(a, b);
+            if (!render_snapshot_cache_diplomacy_pair(a, b, key, &snapshot->relations[a][b],
+                                                      &snapshot->wars[a][b],
+                                                      &snapshot->war_front_flags[a][b],
+                                                      &snapshot->war_peace_pressure[a][b])) {
+                complete = 0;
+                if (snapshot->revision == 0) {
+                    memset(&snapshot->relations[a][b], 0, sizeof(snapshot->relations[a][b]));
+                    memset(&snapshot->wars[a][b], 0, sizeof(snapshot->wars[a][b]));
+                    snapshot->war_front_flags[a][b] = 0;
+                    snapshot->war_peace_pressure[a][b] = 0;
+                    render_snapshot_cache_note_diplomacy_fallback();
+                }
+            }
         }
     }
+    return complete;
 }
 
-static void copy_cities(RenderSnapshot *snapshot) {
+static int same_city_snapshot(const SnapshotCity *dst, const City *src) {
+    return dst && src && dst->alive == src->alive && dst->owner == src->owner &&
+           dst->x == src->x && dst->y == src->y && strcmp(dst->name, src->name) == 0;
+}
+
+static int copy_cities(RenderSnapshot *snapshot, int key) {
     int i;
+    int complete = 1;
     snapshot->city_count = clamp(city_count, 0, MAX_CITIES);
     for (i = 0; i < snapshot->city_count; i++) {
         SnapshotCity *dst = &snapshot->cities[i];
         City *src = &cities[i];
+        int stable = same_city_snapshot(dst, src);
         dst->alive = src->alive;
         dst->owner = src->owner;
         dst->x = src->x;
@@ -215,14 +132,18 @@ static void copy_cities(RenderSnapshot *snapshot) {
         dst->port_x = src->port_x;
         dst->port_y = src->port_y;
         dst->port_region = src->port_region;
-        dst->plague_active = plague_city_active(i);
-        dst->plague_severity = plague_city_severity(i);
-        dst->plague_months_left = plague_city_months_left(i);
-        dst->plague_deaths_total = plague_city_deaths_total(i);
-        dst->region_summary = summarize_city_region(i);
-        dst->population_summary = population_city_summary(i);
+        if (!render_snapshot_cache_city_summary(i, key, &dst->region_summary,
+                                                &dst->population_summary)) {
+            complete = 0;
+            if (!stable) {
+                memset(&dst->region_summary, 0, sizeof(dst->region_summary));
+                memset(&dst->population_summary, 0, sizeof(dst->population_summary));
+                render_snapshot_cache_note_city_fallback();
+            }
+        }
         snprintf(dst->name, sizeof(dst->name), "%s", src->name);
     }
+    return complete;
 }
 
 static void copy_regions(RenderSnapshot *snapshot) {
@@ -250,118 +171,107 @@ static void copy_regions(RenderSnapshot *snapshot) {
         dst->dominant_ecology = src->dominant_ecology;
         dst->average_stats = src->average_stats;
         dst->name_id = src->name_id;
+        dst->name_heritage = src->name_heritage;
         snprintf(dst->name_en, sizeof(dst->name_en), "%s", province_display_name(i, 0));
         snprintf(dst->name_zh, sizeof(dst->name_zh), "%s", province_display_name(i, 1));
     }
 }
 
-static void copy_lanes(RenderSnapshot *snapshot) {
-    const SeaLane *lanes;
+static int copy_lanes(RenderSnapshot *snapshot, int key) {
+    const SnapshotSeaLane *lanes;
     int count;
     int i;
-    lanes = sea_lanes_get(&count);
+    if (!render_snapshot_cache_lanes(key, &lanes, &count)) return 0;
     snapshot->lane_count = clamp(count, 0, MAX_SEA_LANES);
     for (i = 0; i < snapshot->lane_count; i++) {
-        SnapshotSeaLane *dst = &snapshot->lanes[i];
-        const SeaLane *src = &lanes[i];
-        dst->active = src->active;
-        dst->type = src->type;
-        dst->from_node = src->from_node;
-        dst->to_node = src->to_node;
-        dst->from_region = src->from_region;
-        dst->to_region = src->to_region;
-        dst->from_city = src->from_city;
-        dst->to_city = src->to_city;
-        dst->from_port = src->from_port;
-        dst->to_port = src->to_port;
-        dst->from_sea_entry = src->from_sea_entry;
-        dst->to_sea_entry = src->to_sea_entry;
-        dst->point_count = clamp(src->point_count, 0, MAX_SEA_LANE_POINTS);
-        memcpy(dst->points, src->points, (size_t)dst->point_count * sizeof(dst->points[0]));
-        dst->exposure = src->exposure;
-        snapshot->plague_lane_exposure[i] = src->exposure;
+        snapshot->lanes[i] = lanes[i];
+        snapshot->plague_lane_exposure[i] = lanes[i].exposure;
     }
-}
-
-static void copy_plague(RenderSnapshot *snapshot) {
-    int i;
-    snapshot->plague_active = 0;
-    for (i = 0; i < snapshot->city_count; i++) {
-        int severity = plague_city_severity(i);
-        snapshot->plague_city_severity[i] = severity;
-        if (severity > 0) snapshot->plague_active = 1;
-    }
-    for (i = 0; i < snapshot->lane_count; i++) {
-        int exposure = sea_lanes_exposure(i);
-        snapshot->plague_lane_exposure[i] = exposure;
-        snapshot->lanes[i].exposure = exposure;
-    }
-}
-
-static void copy_events(RenderSnapshot *snapshot) {
-    int max_events = min(event_log_count, RENDER_SNAPSHOT_EVENT_COUNT);
-    int i;
-    snapshot->event_count = max_events;
-    snapshot->event_total_entries = event_log_total_entries;
-    for (i = 0; i < max_events; i++) {
-        SnapshotEvent *dst = &snapshot->events[i]; memset(dst, 0, sizeof(*dst));
-        event_log_get_entry(i, &dst->entry); dst->type = dst->entry.type;
-        event_log_format_entry_data(&dst->entry, 0, dst->text_en, sizeof(dst->text_en));
-        event_log_format_entry_data(&dst->entry, 1, dst->text_zh, sizeof(dst->text_zh)); }
-    memset(snapshot->civ_recent_event_count, 0, sizeof(snapshot->civ_recent_event_count));
-    for (i = 0; i < snapshot->civ_count && i < MAX_CIVS; i++) {
-        int j;
-        int uid = snapshot->civs[i].uid;
-        int count = min(event_log_recent_count_for_civ_uid(i, uid), EVENT_LOG_CIV_HISTORY_COUNT);
-        snapshot->civ_recent_event_count[i] = count;
-        for (j = 0; j < count; j++) {
-            SnapshotEvent *dst = &snapshot->civ_recent_events[i][j]; memset(dst, 0, sizeof(*dst));
-            if (!event_log_recent_for_civ_uid(i, uid, j, &dst->entry)) continue;
-            dst->type = dst->entry.type;
-            event_log_format_entry_data(&dst->entry, 0, dst->text_en, sizeof(dst->text_en));
-            event_log_format_entry_data(&dst->entry, 1, dst->text_zh, sizeof(dst->text_zh)); }
-    }
+    return 1;
 }
 
 void render_snapshot_init(void) {
+    int i;
+    for (i = 0; i < 3; i++) render_snapshot_river_release(&buffers[i].rivers);
     memset(buffers, 0, sizeof(buffers)); memset((void *)refs, 0, sizeof(refs));
     front_index = 0; published_revision = 0; last_publish_tick = 0; last_publish_ms = 0;
     skipped_publish_count = 0; throttled_publish_count = 0; last_skip_reason = SNAPSHOT_SKIP_NONE; initialized = 1;
+    render_snapshot_cache_reset();
 }
 
 void render_snapshot_shutdown(void) {
+    int i;
+    for (i = 0; i < 3; i++) render_snapshot_river_release(&buffers[i].rivers);
     initialized = 0;
+}
+
+size_t render_snapshot_river_buffers_retained_bytes(void) {
+    return render_snapshot_river_field_retained_bytes(&buffers[0].rivers) + render_snapshot_river_field_retained_bytes(&buffers[1].rivers) +
+           render_snapshot_river_field_retained_bytes(&buffers[2].rivers); }
+
+static int abort_publish_locked(const RenderSnapshot *base_snapshot, int reason) {
+    state_read_unlock();
+    if (base_snapshot) render_snapshot_release(base_snapshot);
+    platform_atomic_increment(&skipped_publish_count);
+    last_skip_reason = reason;
+    return 0;
 }
 
 int render_snapshot_publish_from_live_state_throttled(int force) {
     RenderSnapshot *snapshot;
     int back;
     int tile_key;
+    int river_key;
+    int wind_key;
     int civ_key;
+    int civ_visual_key;
+    int alliance_key;
     int city_key;
+    int city_visual_key;
     int region_key;
     int diplomacy_key;
     int lane_key;
     int plague_key;
     int event_key;
+    PlagueProbabilityDistribution plague_effective_probabilities;
+    PlagueProbabilityDistribution plague_pending_probabilities;
+    int plague_pending_probabilities_valid;
+    const RenderSnapshot *base_snapshot = NULL;
+    DWORD wait_start;
+    DWORD lock_start;
+    DWORD lock_end;
     DWORD start = GetTickCount();
+    int copy_plague_after_unlock = 0;
     if (!initialized) render_snapshot_init();
     if (!force && last_publish_tick > 0 &&
-        (int)(start - (DWORD)last_publish_tick) < SNAPSHOT_MIN_INTERVAL_MS) {
+        (int)(start - (DWORD)last_publish_tick) < snapshot_min_interval_ms()) {
         platform_atomic_increment(&skipped_publish_count);
         platform_atomic_increment(&throttled_publish_count);
         last_skip_reason = SNAPSHOT_SKIP_THROTTLED;
         return 0;
     }
+    if (published_revision > 0) base_snapshot = render_snapshot_acquire();
     back = choose_back_buffer();
     if (back < 0) {
+        if (base_snapshot) render_snapshot_release(base_snapshot);
         platform_atomic_increment(&skipped_publish_count);
         last_skip_reason = SNAPSHOT_SKIP_NO_BACK_BUFFER;
         return 0;
     }
     snapshot = &buffers[back];
-    if (published_revision == 0 && snapshot->revision == 0) memset(snapshot, 0, sizeof(*snapshot));
-    state_read_lock();
+    if (base_snapshot) render_snapshot_seed_from_front(snapshot, base_snapshot);
+    else if (published_revision == 0 && snapshot->revision == 0) memset(snapshot, 0, sizeof(*snapshot));
+    render_snapshot_profile_reset_sections();
+    render_snapshot_cache_begin_snapshot_copy();
+    wait_start = GetTickCount();
+    if (!force && !state_try_read_lock()) {
+        if (base_snapshot) render_snapshot_release(base_snapshot);
+        platform_atomic_increment(&skipped_publish_count);
+        last_skip_reason = SNAPSHOT_SKIP_LOCK_BUSY;
+        return 0;
+    }
+    if (force) state_read_lock();
+    lock_start = GetTickCount();
     snapshot->map_w = clamp(map_w, 1, MAX_MAP_W);
     snapshot->map_h = clamp(map_h, 1, MAX_MAP_H);
     snapshot->year = year;
@@ -369,65 +279,155 @@ int render_snapshot_publish_from_live_state_throttled(int force) {
     snapshot->world_generated = world_generated;
     snapshot->civ_alive_count = civilization_alive_count();
     snapshot->civ_reusable_slot_count = civilization_reusable_slot_count();
+    fragmentation_diag_snapshot(&snapshot->fragmentation);
+    snapshot->terrain_revision = dirty_revision_terrain();
+    snapshot->coast_revision = dirty_revision_coast();
+    snapshot->hydrology_revision = dirty_revision_hydrology();
     tile_key = render_snapshot_tile_revision_key();
+    river_key = render_snapshot_river_revision_key();
+    wind_key = render_snapshot_wind_revision_key();
     civ_key = render_snapshot_civs_revision_key();
+    civ_visual_key = render_snapshot_civ_visual_revision_key();
+    alliance_key = dirty_revision_alliance();
     city_key = render_snapshot_cities_revision_key();
+    city_visual_key = render_snapshot_city_visual_revision_key();
     region_key = render_snapshot_regions_revision_key();
     diplomacy_key = render_snapshot_diplomacy_revision_key();
     lane_key = render_snapshot_lanes_revision_key();
     plague_key = render_snapshot_plague_revision_key(lane_key);
     event_key = event_log_total_entries;
+    plague_effective_probabilities =
+        plague_state_get()->effective_probabilities;
+    plague_pending_probabilities =
+        plague_state_get()->pending_probabilities;
+    plague_pending_probabilities_valid =
+        plague_state_get()->pending_probabilities_valid;
     snapshot->sections_copied_mask = 0;
     snapshot->sections_skipped_mask = 0;
     if (snapshot->revision == 0 || snapshot->tiles_revision != tile_key) {
-        copy_tiles(snapshot);
+        PROFILE_SECTION(SNAPSHOT_PROFILE_TILES, copy_tiles(snapshot));
         snapshot->tiles_revision = tile_key;
         snapshot->sections_copied_mask |= RENDER_SNAPSHOT_SECTION_TILES;
-    } else snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_TILES;
+    } else { PROFILE_SKIP(SNAPSHOT_PROFILE_TILES); snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_TILES; }
+    if (snapshot->revision == 0 || snapshot->wind_revision != wind_key) {
+        if (render_snapshot_wind_copy(&snapshot->wind, wind_key)) {
+            snapshot->wind_revision = wind_key;
+            snapshot->sections_copied_mask |= RENDER_SNAPSHOT_SECTION_WIND;
+        } else if (base_snapshot) {
+            snapshot->wind = base_snapshot->wind;
+            snapshot->wind_revision = base_snapshot->wind_revision;
+            snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_WIND;
+        }
+    } else {
+        snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_WIND;
+    }
+    if (snapshot->revision == 0 || snapshot->river_revision != river_key) {
+        if (render_snapshot_river_copy(&snapshot->rivers, river_key,
+                                       snapshot->map_w, snapshot->map_h)) {
+            snapshot->river_revision = river_key;
+            snapshot->sections_copied_mask |= RENDER_SNAPSHOT_SECTION_RIVERS;
+        } else if (base_snapshot && base_snapshot->river_revision == river_key &&
+                   base_snapshot->map_w == snapshot->map_w &&
+                   base_snapshot->map_h == snapshot->map_h &&
+                   base_snapshot->rivers.valid &&
+                   base_snapshot->rivers.revision == river_key &&
+                   render_snapshot_river_clone(&snapshot->rivers,
+                                               &base_snapshot->rivers)) {
+            snapshot->river_revision = base_snapshot->river_revision;
+            snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_RIVERS;
+        } else {
+            return abort_publish_locked(base_snapshot, SNAPSHOT_SKIP_RIVER_COPY);
+        }
+    } else snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_RIVERS;
     if (snapshot->revision == 0 || snapshot->civs_revision != civ_key) {
-        copy_civs(snapshot);
+        PROFILE_SECTION(SNAPSHOT_PROFILE_CIVS, render_snapshot_copy_civs_locked(snapshot));
         snapshot->civs_revision = civ_key;
+        snapshot->civ_visual_revision = civ_visual_key;
+        snapshot->alliance_revision = alliance_key;
         snapshot->sections_copied_mask |= RENDER_SNAPSHOT_SECTION_CIVS;
-    } else snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_CIVS;
+    } else { snapshot->civ_visual_revision = civ_visual_key; snapshot->alliance_revision = alliance_key; PROFILE_SKIP(SNAPSHOT_PROFILE_CIVS); snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_CIVS; }
     if (snapshot->revision == 0 || snapshot->cities_revision != city_key) {
-        copy_cities(snapshot);
-        snapshot->cities_revision = city_key;
+        int complete = 0;
+        PROFILE_SECTION(SNAPSHOT_PROFILE_CITIES, complete = copy_cities(snapshot, city_key));
+        if (complete) snapshot->cities_revision = city_key;
+        snapshot->city_visual_revision = city_visual_key;
         snapshot->sections_copied_mask |= RENDER_SNAPSHOT_SECTION_CITIES;
-    } else snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_CITIES;
+    } else {
+        snapshot->city_visual_revision = city_visual_key;
+        PROFILE_SKIP(SNAPSHOT_PROFILE_CITIES);
+        snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_CITIES;
+    }
     if (snapshot->revision == 0 || snapshot->regions_revision != region_key) {
-        copy_regions(snapshot);
+        PROFILE_SECTION(SNAPSHOT_PROFILE_REGIONS, copy_regions(snapshot));
         snapshot->regions_revision = region_key;
         snapshot->sections_copied_mask |= RENDER_SNAPSHOT_SECTION_REGIONS;
-    } else snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_REGIONS;
+    } else { PROFILE_SKIP(SNAPSHOT_PROFILE_REGIONS); snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_REGIONS; }
     if (snapshot->revision == 0 || snapshot->diplomacy_revision != diplomacy_key) {
-        copy_diplomacy(snapshot);
-        snapshot->diplomacy_revision = diplomacy_key;
-        snapshot->sections_copied_mask |= RENDER_SNAPSHOT_SECTION_DIPLOMACY;
-    } else snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_DIPLOMACY;
+        int complete = 0;
+        PROFILE_SECTION(SNAPSHOT_PROFILE_DIPLOMACY, complete = copy_diplomacy(snapshot, diplomacy_key));
+        if (complete) {
+            snapshot->diplomacy_revision = diplomacy_key;
+            snapshot->sections_copied_mask |= RENDER_SNAPSHOT_SECTION_DIPLOMACY;
+        } else if (base_snapshot) {
+            render_snapshot_copy_diplomacy_section(snapshot, base_snapshot);
+            snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_DIPLOMACY;
+        } else {
+            snapshot->sections_copied_mask |= RENDER_SNAPSHOT_SECTION_DIPLOMACY;
+        }
+    } else { PROFILE_SKIP(SNAPSHOT_PROFILE_DIPLOMACY); snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_DIPLOMACY; }
     if (world_generated && (snapshot->revision == 0 || snapshot->lanes_revision != lane_key)) {
-        copy_lanes(snapshot);
-        snapshot->lanes_revision = lane_key;
+        int complete = 0;
+        PROFILE_SECTION(SNAPSHOT_PROFILE_LANES, complete = copy_lanes(snapshot, lane_key));
+        if (complete) snapshot->lanes_revision = lane_key;
         snapshot->sections_copied_mask |= RENDER_SNAPSHOT_SECTION_LANES;
     } else if (!world_generated) {
         snapshot->lane_count = 0;
+        PROFILE_SKIP(SNAPSHOT_PROFILE_LANES);
         snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_LANES;
-    } else snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_LANES;
+    } else { PROFILE_SKIP(SNAPSHOT_PROFILE_LANES); snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_LANES; }
     if (snapshot->revision == 0 || snapshot->plague_revision != plague_key) {
-        copy_plague(snapshot);
-        snapshot->plague_revision = plague_key;
+        int complete = 0;
+        if (!force && base_snapshot) {
+            copy_plague_after_unlock = 1;
+            PROFILE_SKIP(SNAPSHOT_PROFILE_PLAGUE);
+        } else {
+            PROFILE_SECTION(SNAPSHOT_PROFILE_PLAGUE, complete = render_snapshot_copy_plague(snapshot, plague_key));
+            if (complete) snapshot->plague_revision = plague_key;
+        }
         snapshot->sections_copied_mask |= RENDER_SNAPSHOT_SECTION_PLAGUE;
-    } else snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_PLAGUE;
+    } else { PROFILE_SKIP(SNAPSHOT_PROFILE_PLAGUE); snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_PLAGUE; }
     if (snapshot->revision == 0 || snapshot->events_revision != event_key) {
-        copy_events(snapshot);
+        PROFILE_SECTION(SNAPSHOT_PROFILE_EVENTS, render_snapshot_copy_events_locked(snapshot));
         snapshot->events_revision = event_key;
         snapshot->sections_copied_mask |= RENDER_SNAPSHOT_SECTION_EVENTS;
-    } else snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_EVENTS;
+    } else { PROFILE_SKIP(SNAPSHOT_PROFILE_EVENTS); snapshot->sections_skipped_mask |= RENDER_SNAPSHOT_SECTION_EVENTS; }
+    lock_end = GetTickCount();
     state_read_unlock();
+    if (copy_plague_after_unlock) {
+        int complete = 0;
+        DWORD plague_start = GetTickCount();
+        complete = render_snapshot_copy_plague(snapshot, plague_key);
+        render_snapshot_profile_record_section(SNAPSHOT_PROFILE_PLAGUE,
+                                               (int)(GetTickCount() - plague_start), 1);
+        if (complete) snapshot->plague_revision = plague_key;
+    }
+    snapshot->plague_state.effective_probabilities =
+        plague_effective_probabilities;
+    snapshot->plague_state.pending_probabilities =
+        plague_pending_probabilities;
+    snapshot->plague_state.pending_probabilities_valid =
+        plague_pending_probabilities_valid;
+    if (snapshot->sections_copied_mask & RENDER_SNAPSHOT_SECTION_EVENTS) render_snapshot_format_events(snapshot);
     snapshot->revision = (unsigned int)platform_atomic_increment(&published_revision);
     last_publish_tick = (LONG)GetTickCount();
     last_publish_ms = (LONG)(last_publish_tick - start);
+    profiler_record_spike_phase(PROFILER_SPIKE_SNAPSHOT, "Snapshot publish", (int)last_publish_ms);
+    render_snapshot_profile_record_publish((int)last_publish_ms, (int)(lock_start - wait_start),
+                                           (int)(lock_end - lock_start),
+                                           snapshot->sections_copied_mask, snapshot->sections_skipped_mask);
     last_skip_reason = SNAPSHOT_SKIP_NONE;
     platform_atomic_exchange(&front_index, back);
+    if (base_snapshot) render_snapshot_release(base_snapshot);
     return 1;
 }
 
@@ -452,15 +452,14 @@ int render_snapshot_age_ms(void) {
     return clamp((int)(GetTickCount() - (DWORD)tick), 0, 600000); }
 
 int render_snapshot_last_publish_ms(void) { return (int)last_publish_ms; }
-
 int render_snapshot_skipped_publish_count(void) { return (int)skipped_publish_count; }
-
 int render_snapshot_throttled_publish_count(void) { return (int)throttled_publish_count; }
-
 const char *render_snapshot_last_skip_reason(void) {
     switch ((int)last_skip_reason) {
         case SNAPSHOT_SKIP_THROTTLED: return "throttled";
         case SNAPSHOT_SKIP_NO_BACK_BUFFER: return "no free back buffer";
+        case SNAPSHOT_SKIP_LOCK_BUSY: return "lock busy";
+        case SNAPSHOT_SKIP_RIVER_COPY: return "river copy failed";
         default: return "none";
     }
 }

@@ -1,11 +1,26 @@
 #ifndef WORLD_SIM_RENDER_SNAPSHOT_H
 #define WORLD_SIM_RENDER_SNAPSHOT_H
 
+#include <stddef.h>
+
 #include "core/game_types.h"
+#include "core/world_announcement_types.h"
 #include "sim/decision_snapshot.h"
+#include "sim/fragmentation_diag.h"
+#include "sim/population_diagnostics.h"
+#include "sim/population_display_cohorts.h"
+#include "sim/plague_types.h"
+#include "core/render_snapshot_plague_types.h"
+#include "core/render_snapshot_river_types.h"
+#include "core/render_snapshot_war_history.h"
+#include "core/render_snapshot_wind_types.h"
+#include "sim/alliance.h"
+#include "sim/diplomacy_relation_score.h"
 #include "sim/sea_lanes.h"
 
 #define RENDER_SNAPSHOT_EVENT_COUNT 200
+#define RENDER_SNAPSHOT_WORLD_ANNOUNCEMENT_COUNT 64
+#define RENDER_SNAPSHOT_PLAGUE_NAME_LEN 128
 
 enum {
     RENDER_SNAPSHOT_SECTION_TILES = 1 << 0,
@@ -15,7 +30,9 @@ enum {
     RENDER_SNAPSHOT_SECTION_LANES = 1 << 4,
     RENDER_SNAPSHOT_SECTION_PLAGUE = 1 << 5,
     RENDER_SNAPSHOT_SECTION_EVENTS = 1 << 6,
-    RENDER_SNAPSHOT_SECTION_DIPLOMACY = 1 << 7
+    RENDER_SNAPSHOT_SECTION_DIPLOMACY = 1 << 7,
+    RENDER_SNAPSHOT_SECTION_WIND = 1 << 8,
+    RENDER_SNAPSHOT_SECTION_RIVERS = 1 << 9
 };
 
 typedef struct {
@@ -64,10 +81,12 @@ typedef struct {
     int tech_resource_percent;
     int tech_progress_percent;
     int disorder;
+    int effective_disorder;
     int disorder_resource;
     int disorder_plague;
     int disorder_migration;
     int disorder_stability;
+    int disorder_wartime;
     int disorder_last_pressure;
     int disorder_last_recovery;
     int disorder_last_net;
@@ -82,6 +101,8 @@ typedef struct {
     int disorder_last_plague_decay;
     int disorder_last_war_decay;
     int disorder_last_migration_decay;
+    int disorder_last_wartime_pressure_x10;
+    int disorder_last_wartime_decay_x10;
     int collapse_grace_months;
     int plague_random_immunity_months;
     int plague_active_count;
@@ -95,6 +116,19 @@ typedef struct {
     int vassal_governance_disorder;
     int vassal_callable_soldiers;
     int vassal_resource_tribute;
+    int vassal_annex_threshold_years;
+    int vassal_annex_remaining_years;
+    int vassal_support_used, vassal_support_casualties;
+    int treasury;
+    int treasury_cap;
+    int treasury_pending_surplus;
+    int treasury_last_annual_balance;
+    int treasury_last_deficit;
+    int resource_pressure;
+    int treasury_deficit_years;
+    int treasury_stability_months_left;
+    int treasury_stability_cooldown_months;
+    int mercenary_cooldown_months;
     int decision_expansion_weight;
     int decision_war_weight;
     int decision_stability_weight;
@@ -102,15 +136,28 @@ typedef struct {
     int collapse_can_trigger;
     int collapse_block_reason;
     int capital_city;
+    int focus_x;
+    int focus_y;
+    int focus_valid;
     int overlord;
     int vassal_count;
+    int alliance_id;
+    int alliance_display_id;
+    int alliance_member_order;
+    int defensive_bloc_power;
     int name_id;
+    int heritage;
     CountrySummary summary;
     PopulationSummary population_summary;
+    PopulationDisplayCohorts population_display;
+    PopulationDiagnostics population_diagnostics;
+    int population_city_count;
+    int population_top_city_ids[POPULATION_TOP_CITY_COUNT];
     char main_intent[32];
     char decision_expansion_reason[128];
     char decision_war_reason[128];
     DecisionSnapshot decision;
+    SnapshotWarHistory war_history;
     char collapse_last_reason[EVENT_LOG_LEN];
     char name_en[NAME_LEN];
     char name_zh[NAME_LEN];
@@ -136,6 +183,13 @@ typedef struct {
     int last_war_winner;
     int last_war_loser;
     int last_war_result;
+    int state_years;
+    int candidate_state;
+    int candidate_years;
+    int yearly_delta_x100;
+    int relation_factor_ids[DIP_REL_FACTOR_SLOTS];
+    int relation_factor_delta_x100[DIP_REL_FACTOR_SLOTS];
+    int relation_factor_values[DIP_REL_FACTOR_SLOTS];
 } SnapshotDiplomacyRelation;
 
 typedef struct {
@@ -148,6 +202,10 @@ typedef struct {
     int casualties_b;
     int support_casualties_a;
     int support_casualties_b;
+    int temporary_soldiers_a;
+    int temporary_soldiers_b;
+    int alliance_reinforcements_a;
+    int alliance_reinforcements_b;
     int wins_a;
     int wins_b;
     int years;
@@ -194,6 +252,7 @@ typedef struct {
     Ecology dominant_ecology;
     TerrainStats average_stats;
     int name_id;
+    int name_heritage;
     char name_en[96];
     char name_zh[96];
 } SnapshotRegion;
@@ -224,6 +283,13 @@ typedef struct {
 } SnapshotEvent;
 
 typedef struct {
+    char active_en[RENDER_SNAPSHOT_PLAGUE_NAME_LEN];
+    char active_zh[RENDER_SNAPSHOT_PLAGUE_NAME_LEN];
+    char history_en[PLAGUE_VIEW_HISTORY_COUNT][RENDER_SNAPSHOT_PLAGUE_NAME_LEN];
+    char history_zh[PLAGUE_VIEW_HISTORY_COUNT][RENDER_SNAPSHOT_PLAGUE_NAME_LEN];
+} SnapshotPlagueNames;
+
+typedef struct {
     int map_w;
     int map_h;
     int year;
@@ -231,15 +297,35 @@ typedef struct {
     int world_generated;
     int civ_count;
     int civ_alive_count;
+    int civ_independent_alive_count;
     int civ_reusable_slot_count;
     int city_count;
     int region_count;
     int lane_count;
     int event_count;
     int event_total_entries;
+    int world_announcement_count;
+    int world_announcement_total_entries;
+    int alliance_count;
+    FragmentationDiagnostics fragmentation;
+    int decision_cache_valid_count;
+    int decision_cache_dirty_count;
+    int decision_cache_last_update_count;
+    int decision_cache_last_update_ms;
+    int decision_snapshot_cached_count;
+    int decision_snapshot_stale_count;
+    int decision_snapshot_fallback_count;
     int tiles_revision;
+    int terrain_revision;
+    int coast_revision;
+    int hydrology_revision;
+    int river_revision;
+    int wind_revision;
     int civs_revision;
+    int civ_visual_revision;
+    int alliance_revision;
     int cities_revision;
+    int city_visual_revision;
     int regions_revision;
     int diplomacy_revision;
     int lanes_revision;
@@ -249,7 +335,10 @@ typedef struct {
     int sections_skipped_mask;
     unsigned int revision;
     SnapshotTile tiles[MAX_MAP_W * MAX_MAP_H];
+    SnapshotRiverField rivers;
+    SnapshotWindField wind;
     SnapshotCiv civs[MAX_CIVS];
+    AllianceSnapshotRecord alliances[ALLIANCE_MAX];
     SnapshotCity cities[MAX_CITIES];
     SnapshotRegion regions[MAX_NATURAL_REGIONS];
     SnapshotSeaLane lanes[MAX_SEA_LANES];
@@ -260,13 +349,19 @@ typedef struct {
     int plague_city_severity[MAX_CITIES];
     int plague_lane_exposure[MAX_SEA_LANES];
     int plague_active;
+    PlagueStateView plague_state;
+    PlagueMetricsSnapshot plague_metrics;
+    SnapshotPlagueNames plague_names;
+    SnapshotPlagueImpact plague_impact;
     SnapshotEvent events[RENDER_SNAPSHOT_EVENT_COUNT];
+    WorldAnnouncementStreamEntry world_announcements[RENDER_SNAPSHOT_WORLD_ANNOUNCEMENT_COUNT];
     SnapshotEvent civ_recent_events[MAX_CIVS][EVENT_LOG_CIV_HISTORY_COUNT];
     int civ_recent_event_count[MAX_CIVS];
 } RenderSnapshot;
 
 void render_snapshot_init(void);
 void render_snapshot_shutdown(void);
+size_t render_snapshot_river_buffers_retained_bytes(void);
 void render_snapshot_publish_from_live_state(void);
 int render_snapshot_publish_from_live_state_throttled(int force);
 const RenderSnapshot *render_snapshot_acquire(void);

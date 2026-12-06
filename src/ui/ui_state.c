@@ -1,4 +1,5 @@
 #include "ui_types.h"
+#include "ui/ui_plague_fog.h"
 #include "world/world_gen.h"
 
 int display_mode = DISPLAY_POLITICAL;
@@ -31,7 +32,7 @@ int map_offset_x = 0;
 int map_offset_y = 0;
 int map_interaction_preview = 0;
 int map_legend_collapsed = 0;
-int plague_fog_alpha = 45;
+int plague_fog_alpha = PLAGUE_FOG_DEFAULT_PERCENT;
 int region_size_slider = 50;
 int worldgen_scroll_offset = 0;
 int country_show_fallen = 0;
@@ -40,8 +41,15 @@ int country_detail_scroll_offset = 0;
 int country_sort_column = COUNTRY_SORT_POPULATION;
 int country_sort_descending = 1;
 int country_detail_subtab = COUNTRY_DETAIL_OVERVIEW;
+int country_decision_subtab = COUNTRY_DECISION_OVERVIEW;
 int country_detail_scroll_offsets[8] = {0};
-int country_diplomacy_view = DIPLOMACY_VIEW_PEACE_TENSE;
+int country_diplomacy_view = DIPLOMACY_VIEW_PEACE;
+int selected_alliance_id = -1;
+int alliance_list_scroll_offset = 0;
+int alliance_detail_scroll_offset = 0;
+int alliance_detail_subtab = ALLIANCE_DETAIL_OVERVIEW;
+int alliance_detail_scroll_offsets[ALLIANCE_DETAIL_TAB_STORAGE_COUNT] = {0};
+int alliance_member_sort_column = ALLIANCE_MEMBER_SORT_POPULATION;
 int previous_selected_civ = -1;
 int map_highlight_civ = -1;
 int selected_civ_pulse_start_ms = 0;
@@ -75,5 +83,10 @@ const Color32 UI_CIV_COLOR_PALETTE[CIV_COLOR_PALETTE_COUNT] = {
     COLOR32_RGB(191, 89, 89)
 };
 
-const int MAP_DISPLAY_MODES[MAP_DISPLAY_MODE_COUNT] = {DISPLAY_POLITICAL, DISPLAY_GEOGRAPHY, DISPLAY_CLIMATE, DISPLAY_REGIONS, DISPLAY_ROUTE_POTENTIAL};
-const char *MAP_DISPLAY_NAMES[MAP_DISPLAY_MODE_COUNT] = {"Political", "Geography", "Climate", "Regions", "Routes"};
+const int MAP_DISPLAY_MODES[MAP_DISPLAY_MODE_COUNT] = {
+    DISPLAY_POLITICAL, DISPLAY_ALLIANCE, DISPLAY_GEOGRAPHY,
+    DISPLAY_CLIMATE, DISPLAY_REGIONS, DISPLAY_ROUTE_POTENTIAL
+};
+const char *MAP_DISPLAY_NAMES[MAP_DISPLAY_MODE_COUNT] = {
+    "Country", "Alliance", "Geography", "Climate", "Province", "Routes"
+};

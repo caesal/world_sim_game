@@ -1,12 +1,12 @@
 #include "ui_layout.h"
 
-static int panel_effective_width(void) {
-    return side_panel_collapsed ? SIDE_PANEL_COLLAPSED_W : side_panel_w;
+int ui_side_panel_reserved_width(void) {
+    return side_panel_collapsed ? 0 : side_panel_w;
 }
 
 RECT get_map_viewport_rect(RECT client) {
     RECT viewport;
-    int panel_w = panel_effective_width();
+    int panel_w = ui_side_panel_reserved_width();
 
     viewport.left = client.left;
     viewport.top = TOP_BAR_H;
@@ -17,9 +17,36 @@ RECT get_map_viewport_rect(RECT client) {
     return viewport;
 }
 
+RECT get_map_frame_rect(RECT client) {
+    RECT frame = get_map_viewport_rect(client);
+    InflateRect(&frame, -12, -12);
+    if (frame.right < frame.left + 120) frame.right = frame.left + 120;
+    if (frame.bottom < frame.top + 120) frame.bottom = frame.top + 120;
+    return frame;
+}
+
+RECT get_map_content_rect(RECT client) {
+    return get_map_viewport_rect(client);
+}
+
+RECT get_map_actual_speed_badge_rect(RECT client) {
+    RECT viewport = get_map_viewport_rect(client);
+    RECT badge = {viewport.left + 12, viewport.top + 10,
+                  viewport.left + 72, viewport.top + 34};
+    if (badge.right > viewport.right - 4) {
+        badge.right = viewport.right - 4;
+        badge.left = badge.right - 60;
+    }
+    if (badge.bottom > viewport.bottom - 4) {
+        badge.bottom = viewport.bottom - 4;
+        badge.top = badge.bottom - 24;
+    }
+    return badge;
+}
+
 MapLayout get_map_layout(RECT client) {
     MapLayout layout;
-    RECT viewport = get_map_viewport_rect(client);
+    RECT viewport = get_map_content_rect(client);
     int available_w = viewport.right - viewport.left;
     int available_h = viewport.bottom - viewport.top;
     int fit_w = available_w;
@@ -39,28 +66,56 @@ MapLayout get_map_layout(RECT client) {
 
 RECT get_side_panel_handle_rect(RECT client) {
     RECT rect;
-    int panel_left = client.right - panel_effective_width();
-    if (!side_panel_collapsed) {
-        int handle_w = SIDE_PANEL_COLLAPSED_W - 8;
-        int handle_h = 68;
-        int area_top = TOP_BAR_H;
-        int area_bottom = client.bottom - BOTTOM_BAR_H;
-        rect.left = panel_left - handle_w / 2;
-        rect.right = rect.left + handle_w;
-        rect.top = area_top + ((area_bottom - area_top) - handle_h) / 2;
-        rect.bottom = rect.top + handle_h;
-        return rect;
+    int panel_left = client.right - ui_side_panel_reserved_width();
+    int handle_w = 28;
+    int handle_h = 28;
+    int area_top = TOP_BAR_H;
+    int area_bottom = client.bottom - BOTTOM_BAR_H;
+    if (side_panel_collapsed) {
+        rect.right = client.right - 8;
+        rect.left = rect.right - handle_w;
+    } else {
+        rect.right = panel_left;
+        rect.left = rect.right - handle_w;
     }
-    rect.left = panel_left;
-    rect.top = TOP_BAR_H;
-    rect.right = panel_left + SIDE_PANEL_COLLAPSED_W;
-    rect.bottom = client.bottom - BOTTOM_BAR_H;
-    if (rect.right > client.right) rect.right = client.right;
+    rect.top = area_top + ((area_bottom - area_top) - handle_h) / 2;
+    rect.bottom = rect.top + handle_h;
+    if (rect.left < client.left + 4) {
+        rect.left = client.left + 4;
+        rect.right = rect.left + handle_w;
+    }
     return rect;
 }
 
-int side_panel_handle_hit_test(RECT client, int x, int y) {
+RECT get_side_panel_handle_dirty_rect(RECT client) {
     RECT rect = get_side_panel_handle_rect(client);
+    InflateRect(&rect, 10, 10);
+    return rect;
+}
+
+RECT get_side_panel_handle_hit_rect(RECT client) {
+    RECT rect = get_side_panel_handle_rect(client);
+    InflateRect(&rect, 8, 8);
+    return rect;
+}
+
+RECT get_side_panel_body_rect(RECT client) {
+    RECT rect;
+    if (side_panel_collapsed) return (RECT){0, 0, 0, 0};
+    rect.left = client.right - side_panel_w;
+    rect.top = TOP_BAR_H;
+    rect.right = client.right;
+    rect.bottom = client.bottom;
+    return rect;
+}
+
+RECT get_side_panel_draw_rect(RECT client) {
+    if (side_panel_collapsed) return get_side_panel_handle_rect(client);
+    return get_side_panel_body_rect(client);
+}
+
+int side_panel_handle_hit_test(RECT client, int x, int y) {
+    RECT rect = get_side_panel_handle_hit_rect(client);
     return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 }
 
@@ -73,7 +128,7 @@ void ui_map_view_reset(void) {
 }
 
 void ui_map_view_clamp(RECT client) {
-    RECT viewport = get_map_viewport_rect(client);
+    RECT viewport = get_map_content_rect(client);
     MapLayout layout;
     int viewport_w = viewport.right - viewport.left;
     int viewport_h = viewport.bottom - viewport.top;
@@ -102,7 +157,8 @@ void ui_map_view_clamp(RECT client) {
 
 void ui_side_panel_apply_state(RECT client) {
     if (side_panel_collapsed) {
-        side_panel_w = SIDE_PANEL_COLLAPSED_W;
+        if (side_panel_w >= MIN_SIDE_PANEL_W) side_panel_expanded_w = side_panel_w;
+        side_panel_w = clamp(side_panel_expanded_w, MIN_SIDE_PANEL_W, MAX_SIDE_PANEL_W);
     } else {
         side_panel_w = clamp(side_panel_w, MIN_SIDE_PANEL_W, MAX_SIDE_PANEL_W);
         side_panel_expanded_w = side_panel_w;
@@ -116,37 +172,57 @@ void ui_toggle_side_panel(RECT client) {
         side_panel_w = clamp(side_panel_expanded_w, MIN_SIDE_PANEL_W, MAX_SIDE_PANEL_W);
     } else {
         side_panel_expanded_w = clamp(side_panel_w, MIN_SIDE_PANEL_W, MAX_SIDE_PANEL_W);
-        side_panel_w = SIDE_PANEL_COLLAPSED_W;
         side_panel_collapsed = 1;
     }
     if (map_view_auto_centered) ui_map_view_reset();
     ui_map_view_clamp(client);
 }
 
+RECT get_bottom_control_row_rect(RECT client) {
+    RECT rect = {client.left, client.bottom - 38, client.right, client.bottom - 8};
+    return rect;
+}
+
 RECT get_play_button_rect(RECT client) {
-    RECT rect = {18, client.bottom - 38, 58, client.bottom - 8};
+    RECT row = get_bottom_control_row_rect(client);
+    RECT rect = {18, row.top, 58, row.bottom};
     return rect;
 }
 
 RECT get_speed_button_rect(RECT client, int index) {
+    RECT row = get_bottom_control_row_rect(client);
     RECT rect;
-    rect.left = 68 + index * 50;
-    rect.top = client.bottom - 38;
-    rect.right = rect.left + 46;
-    rect.bottom = client.bottom - 8;
+    rect.left = 68 + index * 64;
+    rect.top = row.top;
+    rect.right = rect.left + 58;
+    rect.bottom = row.bottom;
     return rect;
 }
 
 RECT get_mode_button_rect(RECT client, int index) {
     RECT rect;
-    int panel_x = client.right - side_panel_w + FORM_X_PAD;
-    int gap = 5;
-    int width = side_panel_w - FORM_X_PAD * 2;
+    int gap = 6;
+    int compact_min_w = 38 * MAP_DISPLAY_MODE_COUNT +
+                        gap * (MAP_DISPLAY_MODE_COUNT - 1);
+    int left = client.right - ui_side_panel_reserved_width() + 14;
+    int right = client.right - 14;
+    int width = right - left;
     int button_w = (width - gap * (MAP_DISPLAY_MODE_COUNT - 1)) / MAP_DISPLAY_MODE_COUNT;
-    rect.left = panel_x + index * (button_w + gap);
-    rect.top = TOP_BAR_H + 126;
-    rect.right = index == MAP_DISPLAY_MODE_COUNT - 1 ? panel_x + width : rect.left + button_w;
-    rect.bottom = rect.top + 28;
+    if (side_panel_collapsed || width < compact_min_w) {
+        RECT reset = get_reset_view_button_rect(client);
+        right = reset.left - 10;
+        left = max(client.left + 86, right - 430);
+        width = right - left;
+        button_w = (width - gap * (MAP_DISPLAY_MODE_COUNT - 1)) / MAP_DISPLAY_MODE_COUNT;
+    }
+    button_w = max(54, button_w);
+    if (button_w * MAP_DISPLAY_MODE_COUNT + gap * (MAP_DISPLAY_MODE_COUNT - 1) > width) {
+        button_w = max(38, (width - gap * (MAP_DISPLAY_MODE_COUNT - 1)) / MAP_DISPLAY_MODE_COUNT);
+    }
+    rect.left = left + index * (button_w + gap);
+    rect.top = 16;
+    rect.right = index == MAP_DISPLAY_MODE_COUNT - 1 ? right : rect.left + button_w;
+    rect.bottom = 46;
     return rect;
 }
 
@@ -154,10 +230,10 @@ RECT get_map_size_button_rect(RECT client, int index) {
     RECT rect;
     int panel_x = client.right - side_panel_w + FORM_X_PAD;
     int gap = 8;
-    int button_w = (side_panel_w - FORM_X_PAD * 2 - gap * 2) / 3;
+    int button_w = (side_panel_w - FORM_X_PAD * 2 - gap * (MAP_SIZE_COUNT - 1)) / MAP_SIZE_COUNT;
     rect.left = panel_x + index * (button_w + gap);
     rect.top = TOP_BAR_H + 128;
-    rect.right = rect.left + button_w;
+    rect.right = index == MAP_SIZE_COUNT - 1 ? panel_x + side_panel_w - FORM_X_PAD : rect.left + button_w;
     rect.bottom = rect.top + 28;
     return rect;
 }
@@ -175,9 +251,10 @@ RECT get_panel_tab_rect(RECT client, int index) {
 
 RECT get_language_button_rect(RECT client) {
     RECT rect;
-    rect.left = client.right - side_panel_w - 92;
+    int panel_w = ui_side_panel_reserved_width();
+    rect.left = client.right - panel_w - 92;
     rect.top = 16;
-    rect.right = client.right - side_panel_w - 18;
+    rect.right = client.right - panel_w - 18;
     rect.bottom = 46;
     if (rect.left < client.left + 250) {
         rect.left = client.left + 250;
@@ -200,46 +277,30 @@ RECT get_reset_view_button_rect(RECT client) {
     return rect;
 }
 
-RECT get_map_legend_box_rect(RECT client) {
-    RECT box;
-    int panel_left = client.right - side_panel_w;
-    int geo_count = 11;
-    int climate_count = CLIMATE_COUNT;
-    int line_h = 20;
-    int geography_rows = 3 + geo_count + 1;
-    int climate_rows = climate_count + 1;
-    int route_rows = display_mode == DISPLAY_ROUTE_POTENTIAL ? 3 : 0;
-    int show_geography = display_mode != DISPLAY_CLIMATE;
-    int show_climate = display_mode == DISPLAY_POLITICAL || display_mode == DISPLAY_REGIONS ||
-                       display_mode == DISPLAY_ROUTE_POTENTIAL || display_mode == DISPLAY_ALL;
-    int rows = show_geography ? geography_rows : 0;
-    int box_w = show_geography && show_climate ? 390 : 210;
-
-    if (show_climate && climate_rows + route_rows > rows) rows = climate_rows + route_rows;
-    if (rows <= 0) rows = climate_rows;
-    box.right = panel_left - 14;
-    box.left = box.right - box_w;
-    box.bottom = client.bottom - BOTTOM_BAR_H - 12;
-    box.top = map_legend_collapsed ? box.bottom - 34 : box.bottom - (rows * line_h + 38);
-    if (box.left < 20 || box.top < TOP_BAR_H + 12) {
-        SetRectEmpty(&box);
-    }
-    return box;
+RECT get_world_announcement_rect(RECT client) {
+    RECT viewport = get_map_viewport_rect(client);
+    RECT badge = get_map_actual_speed_badge_rect(client);
+    RECT rect;
+    rect.left = max(viewport.left + 12, badge.right + 12);
+    rect.top = viewport.top + 8;
+    rect.right = viewport.right - 12;
+    rect.bottom = rect.top + 82;
+    if (rect.bottom > viewport.bottom - 8) rect.bottom = viewport.bottom - 8;
+    if (rect.right <= rect.left || rect.bottom <= rect.top) SetRectEmpty(&rect);
+    return rect;
 }
 
-RECT get_map_legend_toggle_rect(RECT client) {
-    RECT box = get_map_legend_box_rect(client);
-    RECT button;
-
-    if (IsRectEmpty(&box)) {
-        SetRectEmpty(&button);
-        return button;
-    }
-    button.left = box.right - 34;
-    button.top = box.top + 6;
-    button.right = box.right - 8;
-    button.bottom = box.top + 28;
-    return button;
+RECT get_world_announcement_control_rect(RECT client, WorldAnnouncementControl control) {
+    RECT band = get_world_announcement_rect(client);
+    int slot = control == WORLD_ANNOUNCEMENT_CONTROL_DISMISS ? 0 :
+               control == WORLD_ANNOUNCEMENT_CONTROL_LOCATE ? 1 :
+               control == WORLD_ANNOUNCEMENT_CONTROL_NEXT ? 2 : 3;
+    RECT rect;
+    rect.right = band.right - 8 - slot * 32;
+    rect.left = rect.right - 28;
+    rect.top = band.top + 8;
+    rect.bottom = rect.top + 28;
+    return rect;
 }
 
 const char *speed_seconds_text(int index) {

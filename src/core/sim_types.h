@@ -16,6 +16,14 @@ typedef enum {
     CIV_METRIC_COUNT
 } CivilizationMetric;
 
+typedef enum {
+    CIV_HERITAGE_WESTERN = 0,
+    CIV_HERITAGE_EASTERN = 1,
+    CIV_HERITAGE_SOUTHERN = 2,
+    CIV_HERITAGE_NORTHERN = 3,
+    CIV_HERITAGE_COUNT
+} CivilizationHeritage;
+
 typedef struct {
     int active;
     int from_city;
@@ -55,6 +63,8 @@ typedef struct {
     int carrying_capacity;
     int pressure;
 } PopulationSummary;
+
+#define POPULATION_TOP_CITY_COUNT 6
 
 typedef struct {
     char name[NAME_LEN];
@@ -107,6 +117,17 @@ typedef struct {
     int disorder_last_plague_decay;
     int disorder_last_war_decay;
     int disorder_last_migration_decay;
+    int heritage;
+    int treasury;
+    int treasury_cap;
+    int treasury_pending_surplus;
+    int treasury_last_annual_balance;
+    int treasury_last_deficit;
+    int resource_pressure;
+    int treasury_deficit_years;
+    int treasury_stability_months_left;
+    int treasury_stability_cooldown_months;
+    int mercenary_cooldown_months;
 } Civilization;
 
 typedef struct {

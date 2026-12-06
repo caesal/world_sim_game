@@ -1,4 +1,6 @@
 #include "sim/simulation.h"
+#include "sim/regions_port_policy.h"
+#include "sim/regions_settlement.h"
 
 #include <stdio.h>
 
@@ -29,9 +31,39 @@ static int default_trait_for_index(int index, int metric) {
     return 4 + ((index * 3 + metric * 5) % 5);
 }
 
+void simulation_seed_build_default_heritage_queue(int count, int *heritage_queue) {
+    int order[CIV_HERITAGE_COUNT];
+    int counts[CIV_HERITAGE_COUNT] = {0};
+    int base, remainder, pos = 0;
+    int i;
+    if (!heritage_queue) return;
+    count = clamp(count, 0, MAX_CIVS);
+    base = count / CIV_HERITAGE_COUNT;
+    remainder = count % CIV_HERITAGE_COUNT;
+    for (i = 0; i < CIV_HERITAGE_COUNT; i++) order[i] = i;
+    for (i = CIV_HERITAGE_COUNT - 1; i > 0; i--) {
+        int j = rnd(i + 1);
+        int tmp = order[i];
+        order[i] = order[j];
+        order[j] = tmp;
+    }
+    for (i = 0; i < CIV_HERITAGE_COUNT; i++) counts[i] = base;
+    for (i = 0; i < remainder; i++) counts[order[i]]++;
+    for (i = 0; i < CIV_HERITAGE_COUNT; i++) {
+        for (int j = 0; j < counts[i] && pos < count; j++) heritage_queue[pos++] = i;
+    }
+    for (i = count - 1; i > 0; i--) {
+        int j = rnd(i + 1);
+        int tmp = heritage_queue[i];
+        heritage_queue[i] = heritage_queue[j];
+        heritage_queue[j] = tmp;
+    }
+}
+
 void simulation_seed_default_civilizations(void) {
     int requested = initial_civ_count;
     int count = clamp(requested, 0, MAX_CIVS);
+    int heritage_queue[MAX_CIVS];
     int placed = 0;
     int i;
 
@@ -39,16 +71,21 @@ void simulation_seed_default_civilizations(void) {
         event_log_push_structured(EVENT_TYPE_WORLD_GENERATION_NOTICE, EVENT_SEVERITY_WARNING,
                                   -1, -1, 1, -1, requested, MAX_CIVS, "");
     }
+    simulation_seed_build_default_heritage_queue(count, heritage_queue);
     for (i = 0; i < count; i++) {
-        int ok = add_civilization_at("", default_symbol_for_index(i),
-                                     default_trait_for_index(i, 0), default_trait_for_index(i, 1),
-                                     default_trait_for_index(i, 2), default_trait_for_index(i, 3),
-                                     default_trait_for_index(i, 4), default_trait_for_index(i, 5),
-                                     default_trait_for_index(i, 6), -1, -1);
+        int ok = simulation_add_generated_civilization(
+            "", default_symbol_for_index(i), heritage_queue[i],
+            default_trait_for_index(i, 0), default_trait_for_index(i, 1),
+            default_trait_for_index(i, 2), default_trait_for_index(i, 3),
+            default_trait_for_index(i, 4), default_trait_for_index(i, 5),
+            default_trait_for_index(i, 6));
         if (ok) placed++;
     }
     if (placed < count) {
         event_log_push_structured(EVENT_TYPE_WORLD_GENERATION_NOTICE, EVENT_SEVERITY_WARNING,
                                   -1, -1, 2, -1, placed, count, "");
     }
+    regions_repair_local_city_slots(1);
+    regions_port_policy_apply_all();
+    regions_refresh_province_ids_from_regions();
 }

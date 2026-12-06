@@ -1,12 +1,20 @@
 #include "technology.h"
 
+#include "core/dirty_flags.h"
 #include "core/game_state.h"
 #include "data/game_tables.h"
 #include "sim/disorder.h"
+#include "sim/economy.h"
 #include "sim/population.h"
 #include "sim/simulation.h"
+#include "sim/world_announcement.h"
 
 static int tech_progress_remainder[MAX_CIVS];
+static int deep_sea_revision = 1;
+
+static void bump_deep_sea_revision(void) {
+    if (++deep_sea_revision <= 0) deep_sea_revision = 1;
+}
 
 static int resource_score_for_civ(int civ_id) {
     CountrySummary summary = summarize_country(civ_id);
@@ -23,16 +31,21 @@ static int required_years_for_civ(int civ_id) {
     int resources = resource_score_for_civ(civ_id);
     int pressure = population_pressure_for_civ(civ_id);
     int stage = clamp(civ->tech_stage, 0, 10);
-    int base_years = clamp(78 - (civ->innovation - 5) * 4, 60, 96);
-    int years = base_years;
+    return technology_required_years_for_values(civ->innovation, resources,
+                                                pressure, stage);
+}
 
-    if (resources >= 36) years -= 6;
-    else if (resources < 24) years += 6;
-    if (pressure < 50) years -= 3;
-    else if (pressure > 115) years += 8;
-    else if (pressure > 80) years += 4;
+int technology_required_years_for_values(int innovation, int resources,
+                                         int pressure, int stage) {
+    int years = 120 - (innovation - 5) * 5;
+
+    if (resources >= 36) years -= 10;
+    else if (resources < 24) years += 10;
+    if (pressure < 50) years -= 5;
+    else if (pressure > 115) years += 15;
+    else if (pressure > 80) years += 8;
     if (stage >= 8) years = years * 92 / 100;
-    return clamp(years, 58, 96);
+    return clamp(years, 80, 150);
 }
 
 static void bonus_summary_for_stage(int stage, TechnologyBonusSummary *out) {
@@ -53,28 +66,36 @@ void technology_initialize_civ(int civ_id) {
     civs[civ_id].tech_progress = 0;
     tech_progress_remainder[civ_id] = 0;
     civs[civ_id].deep_sea_route_unlocked_event_done = 0;
+    bump_deep_sea_revision();
 }
 
 void technology_update_month(void) {
     int i;
+    int changed = 0;
 
     for (i = 0; i < civ_count; i++) {
         Civilization *civ = &civs[i];
         int required;
         if (!civ->alive || civ->tech_stage >= 10) continue;
         required = technology_required_months_for_civ(i);
-        tech_progress_remainder[i] += disorder_technology_percent(civ->disorder);
+        tech_progress_remainder[i] += disorder_technology_percent(economy_effective_disorder_for_civ(i));
         while (tech_progress_remainder[i] >= 100) {
             civ->tech_progress++;
             tech_progress_remainder[i] -= 100;
+            changed = 1;
         }
         if (civ->tech_progress >= required) {
+            int deep_was_unlocked = civ->tech_stage >= 6;
             civ->tech_stage = clamp(civ->tech_stage + 1, 0, 10);
+            if (deep_was_unlocked != (civ->tech_stage >= 6)) bump_deep_sea_revision();
+            world_announcement_emit_age_first(i, civ->tech_stage);
             civ->tech_progress = 0;
             tech_progress_remainder[i] = 0;
+            changed = 1;
             world_invalidate_population_cache();
         }
     }
+    if (changed) dirty_mark_civ_stats();
 }
 
 int technology_years_to_next(int civ_id) {
@@ -87,7 +108,7 @@ int technology_months_to_next(int civ_id) {
     if (civ_id < 0 || civ_id >= civ_count || civs[civ_id].tech_stage >= 10) return 0;
     remaining = technology_required_months_for_civ(civ_id) - civs[civ_id].tech_progress;
     remaining = remaining * 100 - tech_progress_remainder[civ_id];
-    monthly = max(1, disorder_technology_percent(civs[civ_id].disorder));
+    monthly = max(1, disorder_technology_percent(economy_effective_disorder_for_civ(civ_id)));
     return max(0, (remaining + monthly - 1) / monthly);
 }
 
@@ -124,6 +145,10 @@ int technology_stage_progress_percent(int civ_id) {
 
 int technology_deep_sea_unlocked(int civ_id) {
     return normalized_stage(civ_id) >= 6;
+}
+
+int technology_deep_sea_revision(void) {
+    return deep_sea_revision;
 }
 
 int technology_deep_sea_stability(int civ_id) {

@@ -23,13 +23,12 @@
 #include "sim/technology.h"
 #include "sim/vassal.h"
 #include "sim/war.h"
+#include "ui/ui_clay_primitives.h"
+#include "ui/ui_clay_widgets.h"
 #include "ui/ui_widgets.h"
 
 #include <stdio.h>
 #include <string.h>
-
-static RECT last_civil_unrest_button;
-static int last_civil_unrest_enabled;
 
 static __attribute__((unused)) const char *collapse_block_reason_ui(int civ_id) {
     static char buffers[4][EVENT_LOG_LEN];
@@ -88,19 +87,15 @@ int country_detail_content_height(int civ_id) {
 }
 
 void country_detail_reset_hit(void) {
-    last_civil_unrest_enabled = 0;
-    SetRectEmpty(&last_civil_unrest_button);
-    country_overview_vassal_actions_reset_hit();
+    country_overview_actions_reset_hit();
     country_recent_events_reset_hit();
 }
 
 int country_detail_civil_unrest_hit(RECT viewport, int mouse_x, int mouse_y) {
-    return last_civil_unrest_enabled &&
-           point_in_rect_local(viewport, mouse_x, mouse_y) &&
-           point_in_rect_local(last_civil_unrest_button, mouse_x, mouse_y);
+    return country_overview_civil_unrest_hit(viewport, mouse_x, mouse_y);
 }
 
-int country_detail_vassal_action_hit(RECT viewport, int mouse_x, int mouse_y) {
+CountryVassalActionHit country_detail_vassal_action_hit(RECT viewport, int mouse_x, int mouse_y) {
     return country_overview_vassal_action_hit(viewport, mouse_x, mouse_y);
 }
 
@@ -109,21 +104,40 @@ static void draw_metric_row(HDC hdc, UiCursor *cursor, int a, int b, int c,
                             const char *la, const char *lb, const char *lc) {
     int w = (cursor->width - 16) / 3;
     RECT r = {cursor->x, cursor->y, cursor->x + w, cursor->y + 28};
-    ui_metric_chip(hdc, r, ia, la, a, RGB(118, 143, 95));
+    ui_clay_draw_metric_chip_int(hdc, r, ia, la, a, RGB(118, 143, 95));
     r.left += w + 8; r.right += w + 8;
-    ui_metric_chip(hdc, r, ib, lb, b, RGB(83, 123, 166));
+    ui_clay_draw_metric_chip_int(hdc, r, ib, lb, b, RGB(83, 123, 166));
     r.left += w + 8; r.right += w + 8;
-    ui_metric_chip(hdc, r, ic, lc, c, RGB(188, 154, 88));
+    ui_clay_draw_metric_chip_int(hdc, r, ic, lc, c, RGB(188, 154, 88));
     cursor->y += 36;
+}
+
+static void draw_text_chip(HDC hdc, RECT rect, IconId icon, const char *label,
+                           const char *value, COLORREF accent) {
+    ui_clay_draw_metric_chip_text(hdc, rect, icon, label, value, accent);
+}
+
+static void draw_overview_text_row(HDC hdc, UiCursor *cursor,
+                                   const char *a_label, const char *a_value, IconId a_icon,
+                                   const char *b_label, const char *b_value, IconId b_icon,
+                                   const char *c_label, const char *c_value, IconId c_icon) {
+    int w = (cursor->width - 16) / 3;
+    RECT r = {cursor->x, cursor->y, cursor->x + w, cursor->y + 30};
+    draw_text_chip(hdc, r, a_icon, a_label, a_value, RGB(118, 143, 95));
+    r.left += w + 8; r.right += w + 8;
+    draw_text_chip(hdc, r, b_icon, b_label, b_value, RGB(83, 123, 166));
+    r.left += w + 8; r.right += w + 8;
+    draw_text_chip(hdc, r, c_icon, c_label, c_value, RGB(188, 154, 88));
+    cursor->y += 38;
 }
 
 static __attribute__((unused)) void draw_metric_pair(HDC hdc, UiCursor *cursor, int a, int b,
                                                      IconId ia, IconId ib, const char *la, const char *lb) {
     int w = (cursor->width - 8) / 2;
     RECT r = {cursor->x, cursor->y, cursor->x + w, cursor->y + 28};
-    ui_metric_chip(hdc, r, ia, la, a, RGB(118, 143, 95));
+    ui_clay_draw_metric_chip_int(hdc, r, ia, la, a, RGB(118, 143, 95));
     r.left += w + 8; r.right += w + 8;
-    ui_metric_chip(hdc, r, ib, lb, b, RGB(83, 123, 166));
+    ui_clay_draw_metric_chip_int(hdc, r, ib, lb, b, RGB(83, 123, 166));
     cursor->y += 36;
 }
 
@@ -178,39 +192,90 @@ static __attribute__((unused)) void draw_city_list(HDC hdc, UiCursor *cursor, in
     }
 }
 
-static void draw_civil_unrest_action(HDC hdc, UiCursor *cursor, int civ_id);
-
-static const char *collapse_block_reason_snapshot_ui(int reason) {
-    switch ((CollapseBlockReason)reason) {
-        case COLLAPSE_BLOCK_NONE: return tr("Ready.", "就绪。");
-        case COLLAPSE_BLOCK_NOT_ALIVE: return tr("Country is invalid or has fallen.", "国家无效或已经灭亡。");
-        case COLLAPSE_BLOCK_MAX_CIVS: return tr("No reusable or free country slots.", "没有可复用或空闲国家槽。");
-        case COLLAPSE_BLOCK_NO_CAPITAL_REGION: return tr("No valid capital region.", "没有有效首都区域。");
-        case COLLAPSE_BLOCK_NO_SPLITTABLE_REGION: return tr("No splittable non-capital region.", "没有可拆分的非首都区域。");
-        case COLLAPSE_BLOCK_ONLY_CORE_LEFT: return tr("Only capital/core region remains.", "只剩首都/核心区域。");
-        case COLLAPSE_BLOCK_CITY_CAP: return tr("City limit reached.", "城市数量已达上限。");
-        default: return tr("Unknown collapse blocker.", "未知崩溃阻碍。");
-    }
-}
-
-static const char *overview_next_action_ui(const DecisionSnapshot *decision) {
-    static char buffers[4][96];
+const char *country_overview_next_action_text(
+    const DecisionSnapshot *decision, int language) {
+    static char buffers[4][256];
     static int index;
     char *buffer = buffers[index++ % 4];
-    const char *reason = decision->expansion_reason && decision->expansion_reason[0] ?
-                         decision->expansion_reason : decision->main_intent;
+    const char *reason;
+    int a, b, c, d, e;
+    if (!decision) return "";
+    reason = decision->expansion_reason && decision->expansion_reason[0] ?
+             decision->expansion_reason : decision->main_intent;
     if (!reason) return "";
-    if (ui_language != 1) return reason;
+    if (language != UI_LANG_ZH) return reason;
+
+    if (strcmp(reason, "No expansion decision yet.") == 0)
+        return "尚无扩张决策";
+    if (strcmp(reason, "No adjacent unowned natural region found; land blocked or unreachable.") == 0)
+        return "无相邻可占领自然区域；陆路受阻或不可达";
+    if (sscanf(reason,
+               "Frontier found, but population/resource/admin drive %d <= %d.",
+               &a, &b) == 2) {
+        snprintf(buffer, sizeof(buffers[0]),
+                 "已发现边疆；人口/资源/行政驱动力 %d <= %d", a, b);
+        return buffer;
+    }
+    if (strcmp(reason, "Region claim failed: city cap or no admin city available.") == 0)
+        return "区域占领失败：城市上限或无可用行政城市";
+    if (strcmp(reason, "Region claim failed: ownership or admin-city constraints blocked it.") == 0)
+        return "区域占领失败：所有权或行政城市条件阻止占领";
+    if (sscanf(reason,
+               "Claimed adjacent region %d; cooldown %d months; tech expansion x%d%%.",
+               &a, &b, &c) == 3) {
+        snprintf(buffer, sizeof(buffers[0]),
+                 "已占领相邻区域 %d；冷却 %d 个月；科技扩张 x%d%%", a, b, c);
+        return buffer;
+    }
+    if (sscanf(reason, "Expansion cooldown: next claim window in %d months.", &a) == 1) {
+        snprintf(buffer, sizeof(buffers[0]),
+                 "扩张冷却：距下次占领窗口 %d 个月", a);
+        return buffer;
+    }
+    if (sscanf(reason,
+               "Claim skipped: desire %d vs threshold %d; land %d, shallow %d, maritime %d.",
+               &a, &b, &c, &d, &e) == 5) {
+        snprintf(buffer, sizeof(buffers[0]),
+                 "跳过占领：意愿 %d/阈值 %d；陆地 %d，浅海 %d，航路 %d",
+                 a, b, c, d, e);
+        return buffer;
+    }
+    if (strcmp(reason, "Stability gate blocks overseas expansion.") == 0)
+        return "稳定闸门阻止海外扩张";
+    if (sscanf(reason,
+               "Claimed sea-reachable region; shallow %d, maritime %d, deep %d; cooldown %d months.",
+               &a, &b, &c, &d) == 4) {
+        snprintf(buffer, sizeof(buffers[0]),
+                 "已通过航道占领新区域；浅海 %d，航路 %d，深海 %d；冷却 %d 个月",
+                 a, b, c, d);
+        return buffer;
+    }
+    if (sscanf(reason,
+               "Sea reachable S%d/R%d/D%d; skipped by chance, score, or city cap.",
+               &a, &b, &c) == 3) {
+        snprintf(buffer, sizeof(buffers[0]),
+                 "海路可达：浅海 %d/航路 %d/深海 %d；机会、评分或城市上限未通过",
+                 a, b, c);
+        return buffer;
+    }
+    if (sscanf(reason,
+               "Land: no adjacent target. Shallow sea: 0 reachable. Maritime: 0 reachable. Port candidates: %d.",
+               &a) == 1) {
+        snprintf(buffer, sizeof(buffers[0]),
+                 "无陆地、浅海或航路目标；港口候选 %d", a);
+        return buffer;
+    }
+    if (strcmp(reason, "Nearby land remains; shallow islands are visible but homeland expansion is preferred.") == 0)
+        return "附近仍有陆地；优先扩张本土而非浅海岛屿";
+
     if (strstr(reason, "Claimed adjacent region")) return "已占领相邻区域，进入冷却";
+    if (strstr(reason, "Claimed nearby region")) return "已占领附近区域";
     if (strstr(reason, "Claimed shallow")) return "已占领浅海可达区域，进入冷却";
     if (strstr(reason, "Claimed maritime") || strstr(reason, "Claimed overseas")) return "已通过航道占领新区域";
     if (strstr(reason, "cooldown") || strstr(reason, "Cooldown")) {
         if (decision->next_expansion_months > 0) {
-            {
-                char span[48];
-                ui_format_months(span, sizeof(span), decision->next_expansion_months, UI_MONTH_ZERO_NOW);
-                snprintf(buffer, sizeof(buffers[0]), "%s %s", tr("Expansion cooldown", "扩张冷却"), span);
-            }
+            snprintf(buffer, sizeof(buffers[0]), "扩张冷却：%d 个月",
+                     decision->next_expansion_months);
             return buffer;
         }
         return "扩张冷却中";
@@ -220,18 +285,31 @@ static const char *overview_next_action_ui(const DecisionSnapshot *decision) {
     if (strstr(reason, "budget") || strstr(reason, "Budget")) return "等待扩张预算";
     if (strstr(reason, "city cap") || strstr(reason, "City cap")) return "城市数量达到上限";
     if (strstr(reason, "random") || strstr(reason, "chance") || strstr(reason, "Probability")) return "本次扩张机会未触发";
+    if (strcmp(reason, "Waiting") == 0) return "等待";
     if (strcmp(reason, "Expansion") == 0) return "倾向扩张";
     if (strcmp(reason, "War") == 0) return "战争倾向上升";
     if (strcmp(reason, "Stability") == 0) return "优先维持稳定";
-    return reason;
+    return "扩张决策详情暂不可用";
 }
 
 static const char *overview_dominant_intent(const DecisionSnapshot *decision) {
+    if (decision->main_intent && strcmp(decision->main_intent, "Waiting") == 0) return tr("Waiting", "等待");
+    if (decision->main_intent && strcmp(decision->main_intent, "Unknown") == 0) return tr("Unknown", "未知");
     if (decision->expansion_weight >= decision->war_weight &&
         decision->expansion_weight >= decision->stability_weight) return tr("Expansion", "扩张");
     if (decision->war_weight >= decision->expansion_weight &&
         decision->war_weight >= decision->stability_weight) return tr("War", "战争");
     return tr("Stability", "稳定");
+}
+
+static void draw_overview_next_action_row(HDC hdc, UiCursor *cursor,
+                                          const char *value) {
+    COLORREF color = ui_theme_color(UI_COLOR_TEXT_MUTED);
+    if (cursor->y > cursor->bottom - 40) return;
+    draw_text_line(hdc, cursor->x, cursor->y,
+                   tr("Next Action:", "下一步:"), color);
+    draw_text_line(hdc, cursor->x, cursor->y + 20, value, color);
+    cursor->y += 42;
 }
 
 static void draw_decision_meter_row(HDC hdc, UiCursor *cursor, const char *label,
@@ -267,6 +345,8 @@ static void draw_overview_mini_blocks(HDC hdc, UiCursor *cursor, int civ_id) {
         decision.main_intent = civ->main_intent;
         decision.expansion_reason = civ->decision_expansion_reason;
     }
+    ui_section(hdc, cursor, tr("Actions", "操作"));
+    draw_country_overview_vassal_actions(hdc, cursor, civ_id);
     ui_section(hdc, cursor, tr("Technology Snapshot", "科技摘要"));
     snprintf(text, sizeof(text), "%s %d: %s", tr("Stage", "阶段"),
              civ ? clamp(civ->tech_stage, 0, 10) : 0,
@@ -281,45 +361,45 @@ static void draw_overview_mini_blocks(HDC hdc, UiCursor *cursor, int civ_id) {
     draw_decision_meter_row(hdc, cursor, tr("War", "战争"), decision.war_weight, RGB(180, 84, 74));
     draw_decision_meter_row(hdc, cursor, tr("Stability", "稳定"), decision.stability_weight, RGB(92, 130, 162));
     ui_row_text(hdc, cursor, tr("Dominant Intent", "主导方向"), overview_dominant_intent(&decision));
-    ui_row_text(hdc, cursor, tr("Next Action", "下一步"), overview_next_action_ui(&decision));
-    ui_section(hdc, cursor, tr("Actions", "操作"));
-    draw_civil_unrest_action(hdc, cursor, civ_id);
-    draw_country_overview_vassal_actions(hdc, cursor, civ_id);
+    draw_overview_next_action_row(
+        hdc, cursor, country_overview_next_action_text(&decision, ui_language));
+    if ((civ ? civ->plague_active_count : 0) > 0) {
+        ui_section(hdc, cursor, tr("Plague", "瘟疫"));
+        draw_metric_row(hdc, cursor, civ ? civ->plague_active_count : 0, civ ? civ->plague_peak_severity : 0,
+                        civ ? civ->plague_deaths_total : 0, ICON_CITY_VILLAGE, ICON_DISORDER, ICON_POPULATION,
+                        metric_label("Cities", "城市"), metric_label("Severity", "烈度"), metric_label("Deaths", "死亡"));
+    }
     draw_country_recent_events(hdc, cursor, civ_id);
 }
 
-static void draw_civil_unrest_action(HDC hdc, UiCursor *cursor, int civ_id) {
-    const SnapshotCiv *civ = snapshot_ui_civ(civ_id);
-    int can_trigger = civ ? civ->collapse_can_trigger : 0;
-    const char *reason = collapse_block_reason_snapshot_ui(civ ? civ->collapse_block_reason : COLLAPSE_BLOCK_NOT_ALIVE);
-    RECT button = {cursor->x, cursor->y + 4, cursor->x + cursor->width, cursor->y + 34};
-
-    last_civil_unrest_button = button;
-    last_civil_unrest_enabled = can_trigger;
-    fill_rect(hdc, button, can_trigger ? RGB(112, 45, 45) : RGB(65, 55, 55));
-    draw_center_text(hdc, button, tr("Civil Unrest", "内乱"),
-                     can_trigger ? RGB(255, 236, 226) : ui_theme_color(UI_COLOR_TEXT_DIM));
-    cursor->y += 40;
-    if (!can_trigger) ui_row_text(hdc, cursor, tr("Cannot collapse", "无法崩溃"), reason);
+static const char *heritage_label(int heritage) {
+    return civilization_heritage_label(heritage, ui_language);
 }
 
-
-
-void draw_country_detail_content(HDC hdc, UiCursor *cursor, int civ_id,
+void draw_country_detail_content(HDC hdc, UiCursor *cursor, RECT viewport,
+                                 int scroll, int civ_id,
                                  HFONT title_font, HFONT body_font) {
     const SnapshotCiv *civ = snapshot_ui_civ(civ_id);
     CountrySummary country = civ ? civ->summary : (CountrySummary){0};
-    char army_text[160];
-    char army_total[32];
+    char army_current[32];
     char army_deployed[32];
     char army_reserve[32];
+    char army_deployment[96];
+    char treasury_current[32];
+    char treasury_cap[32];
+    char treasury_text[72];
+    char disorder_text[32];
+    char front_text[32];
 
-    format_metric_value(civ ? civ->current_soldiers : 0, army_total, sizeof(army_total));
+    format_metric_value(civ ? civ->current_soldiers : 0, army_current, sizeof(army_current));
     format_metric_value(civ ? civ->war_deployed_soldiers : 0, army_deployed, sizeof(army_deployed));
     format_metric_value(civ ? civ->war_available_reserve : 0, army_reserve, sizeof(army_reserve));
-    snprintf(army_text, sizeof(army_text), "%s %s   %s %s   %s %s   %s %d",
-             tr("Total", "总量"), army_total, tr("Deployed", "已部署"), army_deployed,
-             tr("Reserve", "预备队"), army_reserve, tr("Fronts", "战线"), civ ? civ->war_front_count : 0);
+    snprintf(army_deployment, sizeof(army_deployment), "%s / %s", army_deployed, army_reserve);
+    format_metric_value(civ ? civ->treasury : 0, treasury_current, sizeof(treasury_current));
+    format_metric_value(civ ? civ->treasury_cap : 0, treasury_cap, sizeof(treasury_cap));
+    snprintf(treasury_text, sizeof(treasury_text), "%s / %s", treasury_current, treasury_cap);
+    snprintf(disorder_text, sizeof(disorder_text), "%d", civ ? civ->effective_disorder : 0);
+    snprintf(front_text, sizeof(front_text), "%d", civ ? civ->war_front_count : 0);
 
     switch (clamp(country_detail_subtab, 0, COUNTRY_DETAIL_TAB_COUNT - 1)) {
         case COUNTRY_DETAIL_TECHNOLOGY:
@@ -335,27 +415,27 @@ void draw_country_detail_content(HDC hdc, UiCursor *cursor, int civ_id,
             draw_country_resources_tab(hdc, cursor, civ_id);
             break;
         case COUNTRY_DETAIL_DIPLOMACY:
-            draw_country_diplomacy_tab(hdc, cursor, civ_id);
+            draw_country_diplomacy_tab(hdc, cursor, viewport, scroll, civ_id);
             break;
         case COUNTRY_DETAIL_DISORDER:
             draw_country_disorder_tab(hdc, cursor, civ_id);
             break;
         default:
             ui_section(hdc, cursor, tr("Overview", "总览"));
-            draw_metric_row(hdc, cursor, country.population, province_count_for_civ(civ_id), country.cities,
-                            ICON_POPULATION, ICON_TERRITORY, ICON_CITY_VILLAGE,
-                            metric_label("Pop", "人口"), metric_label("Provinces", "省份"), metric_label("Cities", "城市"));
-            draw_metric_row(hdc, cursor, civ ? civ->current_soldiers : 0, country.ports, civ ? civ->disorder : 0,
-                            ICON_MILITARY, ICON_HARBOR, ICON_DISORDER,
-                            metric_label("Army", "军队"), metric_label("Ports", "港口"), metric_label("Disorder", "混乱"));
-            ui_row_text(hdc, cursor, tr("Army Pool", "军队池"), army_text);
+            draw_metric_row(hdc, cursor, country.population, province_count_for_civ(civ_id), country.ports,
+                            ICON_POPULATION, ICON_TERRITORY, ICON_HARBOR,
+                            metric_label("Pop", "人口"), metric_label("Provinces", "省份"), metric_label("Ports", "港口"));
+            draw_overview_text_row(hdc, cursor,
+                                   tr("Army", "军队"), army_current, ICON_MILITARY,
+                                   tr("Treasury", "国库"), treasury_text, ICON_MONEY,
+                                   tr("Disorder", "混乱"), disorder_text, ICON_DISORDER);
+            draw_overview_text_row(hdc, cursor,
+                                   tr("Heritage", "文明圈"),
+                                   heritage_label(civ ? civ->heritage : CIV_HERITAGE_WESTERN),
+                                   ICON_TERRITORY,
+                                   tr("Deployment", "军队部署"), army_deployment, ICON_MILITARY,
+                                   tr("Front", "战线"), front_text, ICON_BATTLE);
             draw_overview_mini_blocks(hdc, cursor, civ_id);
-            if ((civ ? civ->plague_active_count : 0) > 0) {
-                ui_section(hdc, cursor, tr("Plague", "瘟疫"));
-                draw_metric_row(hdc, cursor, civ ? civ->plague_active_count : 0, civ ? civ->plague_peak_severity : 0,
-                                civ ? civ->plague_deaths_total : 0, ICON_CITY_VILLAGE, ICON_DISORDER, ICON_POPULATION,
-                                metric_label("Cities", "城市"), metric_label("Severity", "烈度"), metric_label("Deaths", "死亡"));
-            }
             break;
     }
     (void)title_font;

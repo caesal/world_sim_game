@@ -3,6 +3,7 @@
 #include "core/dirty_flags.h"
 #include "core/game_state.h"
 #include "core/profiler.h"
+#include "render/map_presentation_policy.h"
 #include "render/render_common.h"
 #include "sim/regions.h"
 #include "world/terrain_query.h"
@@ -418,7 +419,8 @@ static void draw_layer(HDC hdc, RECT client, MapLayout layout, ContourKind kind,
                        COLORREF outer, int outer_w, COLORREF inner, int inner_w, int min_len) {
     int saved = SaveDC(hdc);
     ContourCache *cache = &caches[kind];
-    IntersectClipRect(hdc, client.left, client.top, client.right - side_panel_w, client.bottom);
+    RECT viewport = get_map_viewport_rect(client);
+    IntersectClipRect(hdc, viewport.left, viewport.top, viewport.right, viewport.bottom);
     draw_cached_paths(hdc, client, layout, cache, outer, outer_w, min_len);
     if (inner_w > 0) draw_cached_paths(hdc, client, layout, cache, inner, inner_w, min_len);
     RestoreDC(hdc, saved);
@@ -426,17 +428,19 @@ static void draw_layer(HDC hdc, RECT client, MapLayout layout, ContourKind kind,
 
 void contour_paths_draw_coastline(HDC hdc, RECT client, MapLayout layout) {
     ensure_contour_cache(CONTOUR_COAST, dirty_revision_coast(), 0);
-    draw_layer(hdc, client, layout, CONTOUR_COAST, RGB(18, 42, 39), 2, RGB(86, 132, 104), 1, 0);
+    draw_layer(hdc, client, layout, CONTOUR_COAST, RGB(196, 202, 184), 1, RGB(196, 202, 184), 0, 0);
 }
 
 void contour_paths_draw_country_borders(HDC hdc, RECT client, MapLayout layout) {
+    int country_w = map_presentation_country_border_width(MAP_W, MAP_H, 2);
     ensure_contour_cache(CONTOUR_COUNTRY, dirty_revision_ownership(), 0);
-    draw_layer(hdc, client, layout, CONTOUR_COUNTRY, RGB(34, 29, 24), 2, RGB(136, 106, 72), 1, 12);
+    draw_layer(hdc, client, layout, CONTOUR_COUNTRY, RGB(34, 29, 24), country_w, RGB(136, 106, 72), 1, 12);
 }
 
 void contour_paths_draw_province_borders(HDC hdc, RECT client, MapLayout layout) {
+    int province_w = map_presentation_province_border_width(MAP_W, MAP_H, 1);
     ensure_contour_cache(CONTOUR_PROVINCE, dirty_revision_province(), dirty_revision_ownership());
-    draw_layer(hdc, client, layout, CONTOUR_PROVINCE, RGB(99, 90, 67), 1, RGB(132, 122, 88), 1, layout.tile_size < 7 ? 32 : 14);
+    draw_layer(hdc, client, layout, CONTOUR_PROVINCE, RGB(99, 90, 67), province_w, RGB(132, 122, 88), 1, layout.tile_size < 7 ? 32 : 14);
 }
 
 void contour_paths_draw_region_borders(HDC hdc, RECT client, MapLayout layout) {

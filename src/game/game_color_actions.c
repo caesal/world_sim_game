@@ -3,6 +3,7 @@
 #include "core/dirty_flags.h"
 #include "core/game_types.h"
 #include "core/render_snapshot.h"
+#include "core/render_snapshot_cache.h"
 #include "core/state_lock.h"
 #include "sim/civ_colors.h"
 #include "sim/regions.h"
@@ -29,7 +30,7 @@ static int color_seed_region_for_civ(int civ_id) {
 
 static void mark_color_visuals_dirty(void) {
     dirty_mark_territory();
-    dirty_mark_labels();
+    dirty_mark_civ();
     world_visual_revision++;
 }
 
@@ -37,7 +38,9 @@ void game_request_set_civilization_color_exact(int civ_id, Color32 color) {
     if (civ_id < 0 || civ_id >= civ_count) return;
     state_write_lock();
     civs[civ_id].color = color;
+    civilization_color_mark_manual(civ_id);
     mark_color_visuals_dirty();
+    render_snapshot_cache_update_all();
     state_write_unlock();
     render_snapshot_publish_from_live_state();
 }
@@ -49,6 +52,7 @@ void game_request_set_civilization_color_auto_avoid(int civ_id, Color32 preferre
     seed_region = color_seed_region_for_civ(civ_id);
     civs[civ_id].color = civilization_pick_distinct_color(civ_id, preferred_color, -1, seed_region);
     mark_color_visuals_dirty();
+    render_snapshot_cache_update_all();
     state_write_unlock();
     render_snapshot_publish_from_live_state();
 }

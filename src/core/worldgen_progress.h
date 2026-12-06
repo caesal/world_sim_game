@@ -25,6 +25,7 @@ typedef struct {
     int stage_total;
     int stage_progress_units;
     int overall_progress_units;
+    int displayed_overall_progress_units;
     char message_en[128];
     char message_zh[128];
     int stage_ms[WORLDGEN_STAGE_COUNT];
@@ -46,6 +47,7 @@ void worldgen_progress_record_route_stats(int candidates, int shallow_edges, int
 void worldgen_progress_finish(void);
 void worldgen_progress_get(WorldGenProgress *out);
 int worldgen_progress_active(void);
+int worldgen_progress_repaint_callback_active(void);
 const char *worldgen_stage_name_en(WorldGenStage stage);
 const char *worldgen_stage_name_zh(WorldGenStage stage);
 

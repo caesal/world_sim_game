@@ -1,9 +1,14 @@
 #include "ui/ui_debug_input.h"
 
+#include "core/dirty_flags.h"
 #include "core/game_types.h"
+#include "core/plague_perf.h"
 #include "game/game_loop.h"
 #include "render/panel_debug.h"
+#include "render/panel_debug_controls.h"
+#include "render/profiling_switches.h"
 #include "ui/ui_invalidation.h"
+#include "ui/ui_map_display.h"
 #include "ui/ui_selection.h"
 #include "ui/ui_types.h"
 
@@ -19,8 +24,27 @@ int ui_handle_debug_panel_click(HWND hwnd, RECT client, int mouse_x, int mouse_y
     int mode;
 
     if (subtab >= 0) {
+        if (debug_subtab == subtab) return 1;
         debug_subtab = subtab;
         ui_invalidate_side_panel(hwnd);
+        return 1;
+    }
+    if (debug_subtab == DEBUG_SUBTAB_PERFORMANCE_SYSTEM) {
+        int plague_switch = debug_panel_plague_perf_switch_hit_test(client, mouse_x, mouse_y);
+        if (plague_switch == DEBUG_PLAGUE_SWITCH_SYSTEM) {
+            plague_perf_toggle_system();
+        } else if (plague_switch == DEBUG_PLAGUE_SWITCH_VISUALS) {
+            plague_perf_toggle_map_visuals();
+        } else if (plague_switch >= DEBUG_FEATURE_SWITCH_PROFILE_FIRST) {
+            profiling_switch_toggle(plague_switch - DEBUG_FEATURE_SWITCH_PROFILE_FIRST);
+            ui_invalidate_game_redraw(hwnd, GAME_REDRAW_MAP_STATIC | GAME_REDRAW_MAP_DYNAMIC | GAME_REDRAW_SIDE_PANEL);
+            return 1;
+        } else {
+            return 0;
+        }
+        if (plague_perf_visuals_allowed()) dirty_mark_plague();
+        else dirty_clear_render_plague();
+        ui_invalidate_game_redraw(hwnd, GAME_REDRAW_PLAGUE_OVERLAY | GAME_REDRAW_SIDE_PANEL);
         return 1;
     }
     if (debug_subtab != DEBUG_SUBTAB_MAP_LOG) return 0;
@@ -56,9 +80,7 @@ int ui_handle_debug_panel_click(HWND hwnd, RECT client, int mouse_x, int mouse_y
         return 1;
     }
     if (mode >= 0) {
-        display_mode = MAP_DISPLAY_MODES[mode];
-        ui_invalidate_map_viewport(hwnd);
-        return 1;
+        return ui_set_map_display_mode(hwnd, mode);
     }
     return 0;
 }
@@ -66,13 +88,15 @@ int ui_handle_debug_panel_click(HWND hwnd, RECT client, int mouse_x, int mouse_y
 int ui_handle_debug_panel_wheel(HWND hwnd, RECT client, POINT point, int steps) {
     if (debug_subtab == DEBUG_SUBTAB_MAP_LOG &&
         debug_panel_event_log_hit_test(client, point.x, point.y)) {
+        int old_offset = debug_event_log_scroll_offset;
         debug_panel_event_log_scroll(-steps * LOG_SCROLL_ITEMS_PER_WHEEL_NOTCH);
-        invalidate_debug_panel(hwnd, client);
+        if (debug_event_log_scroll_offset != old_offset) invalidate_debug_panel(hwnd, client);
         return 1;
     }
     if (debug_subtab == DEBUG_SUBTAB_PERFORMANCE_SYSTEM) {
+        int old_offset = debug_system_scroll_offset;
         debug_system_scroll_offset = clamp(debug_system_scroll_offset - steps * 72, 0, 2400);
-        invalidate_debug_panel(hwnd, client);
+        if (debug_system_scroll_offset != old_offset) invalidate_debug_panel(hwnd, client);
         return 1;
     }
     return 1;

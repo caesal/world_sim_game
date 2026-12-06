@@ -1,17 +1,20 @@
 ﻿#include "render_panel_internal.h"
 #include "render/panel_country.h"
 #include "render/panel_country_cards.h"
+#include "render/panel_country_decision.h"
 #include "render/panel_country_detail.h"
 #include "render/panel_country_diplomacy.h"
+#include "render/profiling_switches.h"
 #include "render/render_context.h"
 #include "render/snapshot_ui.h"
-
+#include "ui/ui_clay_primitives.h"
+#include "ui/ui_clay_widgets.h"
 #include "ui/ui_widgets.h"
-
 #include <string.h>
 
 typedef struct {
     RECT header;
+    RECT count_cards[2];
     RECT sort_label;
     RECT fallen_toggle;
     RECT sort_columns[COUNTRY_SORT_COUNT];
@@ -36,13 +39,11 @@ typedef struct {
 } CountryListEntry;
 
 static int displayed_country(void) {
-    if (snapshot_ui_civ_visible(selected_civ, country_show_fallen)) return selected_civ;
-    return -1;
+    const SnapshotCiv *civ = snapshot_ui_civ(selected_civ);
+    return civ && (country_show_fallen ? !civ->alive : civ->alive) ? selected_civ : -1;
 }
 
-static int country_province_count(int civ_id) {
-    return snapshot_ui_province_count(civ_id);
-}
+static int country_province_count(int civ_id) { return snapshot_ui_province_count(civ_id); }
 
 static void draw_scrollbar(HDC hdc, RECT viewport, int scroll, int max_scroll);
 
@@ -63,7 +64,8 @@ static void country_panel_snapshot_end(int owned, const RenderSnapshot *snapshot
 }
 
 static int include_country_in_list(int civ_id) {
-    return snapshot_ui_civ_visible(civ_id, country_show_fallen);
+    const SnapshotCiv *civ = snapshot_ui_civ(civ_id);
+    return civ && (country_show_fallen ? !civ->alive : civ->alive);
 }
 
 static int country_sort_value(int civ_id, int column) {
@@ -72,6 +74,7 @@ static int country_sort_value(int civ_id, int column) {
     switch (clamp(column, 0, COUNTRY_SORT_COUNT - 1)) {
         case COUNTRY_SORT_PROVINCES: return country_province_count(civ_id);
         case COUNTRY_SORT_ARMY: return civ->current_soldiers;
+        case COUNTRY_SORT_TREASURY: return civ->treasury;
         case COUNTRY_SORT_TECH: {
             int stage = clamp(civ->tech_stage, 0, 10);
             int progress = clamp(civ->tech_stage_progress_percent, 0, 99);
@@ -174,6 +177,9 @@ static void country_panel_layout_build(RECT client, CountryPanelLayout *layout) 
     layout->selected_detail = snapshot_ui_civ(civ_id) != NULL;
     layout->header = (RECT){x, y, x + width, y + 24};
     y += 25;
+    layout->count_cards[0] = (RECT){x, y, x + width / 2 - 4, y + 36};
+    layout->count_cards[1] = (RECT){x + width / 2 + 4, y, x + width, y + 36};
+    y += 44;
     layout->sort_label = (RECT){x, y, x + width, y + 20};
     y += 25;
     layout->fallen_toggle = (RECT){x, y, x + width, y + 26};
@@ -225,8 +231,8 @@ static void country_panel_layout_build(RECT client, CountryPanelLayout *layout) 
 }
 
 static const char *sort_column_label(int column) {
-    static const char *labels_en[COUNTRY_SORT_COUNT] = {"Pop", "Prov", "Army", "Tech", "Chaos"};
-    static const char *labels_zh[COUNTRY_SORT_COUNT] = {"人口", "省份", "军队", "科技", "混乱"};
+    static const char *labels_en[COUNTRY_SORT_COUNT] = {"Pop", "Prov", "Army", "Treas", "Tech", "Chaos"};
+    static const char *labels_zh[COUNTRY_SORT_COUNT] = {"人口", "省份", "军队", "国库", "科技", "混乱"};
     column = clamp(column, 0, COUNTRY_SORT_COUNT - 1);
     return tr(labels_en[column], labels_zh[column]);
 }
@@ -246,9 +252,9 @@ static void draw_detail_tabs(HDC hdc, const CountryPanelLayout *layout) {
     int i;
     for (i = 0; i < COUNTRY_DETAIL_TAB_COUNT; i++) {
         int active = i == country_detail_subtab;
-        fill_rect(hdc, layout->detail_tabs[i], active ? RGB(87, 93, 78) : RGB(43, 49, 52));
-        draw_center_text(hdc, layout->detail_tabs[i], country_detail_tab_label(i),
-                         active ? RGB(255, 238, 190) : ui_theme_color(UI_COLOR_TEXT));
+        UiClayState state = ui_clay_state_for_rect(layout->detail_tabs[i], hover_x, hover_y, active, 0);
+        ui_clay_draw_tab(hdc, layout->detail_tabs[i], state);
+        draw_text_rect(hdc, layout->detail_tabs[i], country_detail_tab_label(i), ui_clay_text_color(state), DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
     }
 }
 
@@ -259,10 +265,30 @@ static void draw_sort_columns(HDC hdc, const CountryPanelLayout *layout) {
     for (i = 0; i < COUNTRY_SORT_COUNT; i++) {
         RECT rect = layout->sort_columns[i];
         int active = i == country_sort_column;
-        fill_rect(hdc, rect, active ? RGB(87, 93, 78) : RGB(43, 49, 52));
+        UiClayState state = ui_clay_state_for_rect(rect, hover_x, hover_y, active, 0);
+        ui_clay_draw_tab(hdc, rect, state);
         snprintf(text, sizeof(text), "%s%s", sort_column_label(i),
                  active ? (country_sort_descending ? " ↓" : " ↑") : "");
-        draw_center_text(hdc, rect, text, active ? RGB(255, 238, 190) : ui_theme_color(UI_COLOR_TEXT));
+        draw_text_rect(hdc, rect, text, ui_clay_text_color(state), DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS);
+    }
+}
+
+static void draw_country_count_cards(HDC hdc, const CountryPanelLayout *layout) {
+    const RenderSnapshot *snapshot = render_context_snapshot();
+    const char *labels_en[2] = {"Countries", "Independent"};
+    const char *labels_zh[2] = {"国家数", "独立国家"};
+    int values[2] = {snapshot ? snapshot->civ_alive_count : 0, snapshot ? snapshot->civ_independent_alive_count : 0};
+    int i;
+    for (i = 0; i < 2; i++) {
+        char text[32];
+        RECT r = layout->count_cards[i];
+        ui_clay_draw_card(hdc, r, UI_CLAY_STATE_NORMAL);
+        draw_text_rect(hdc, (RECT){r.left + 8, r.top + 3, r.right - 8, r.top + 18},
+                       tr(labels_en[i], labels_zh[i]), ui_theme_color(UI_COLOR_TEXT_DIM),
+                       DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        snprintf(text, sizeof(text), "%d", values[i]);
+        draw_text_rect(hdc, (RECT){r.left + 8, r.top + 16, r.right - 8, r.bottom - 3},
+                       text, ui_theme_color(UI_COLOR_TEXT), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
     }
 }
 
@@ -272,17 +298,19 @@ static void draw_country_list(HDC hdc, const CountryPanelLayout *layout) {
 
     draw_text_rect(hdc, layout->header, tr("Country Dashboard", "国家面板"),
                    ui_theme_color(UI_COLOR_TEXT), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    draw_country_count_cards(hdc, layout);
     snprintf(text, sizeof(text), "%s  %s %s", tr("Sort", "排序"),
              sort_column_label(country_sort_column),
              country_sort_descending ? tr("desc", "降序") : tr("asc", "升序"));
     draw_text_rect(hdc, layout->sort_label, text, ui_theme_color(UI_COLOR_TEXT_DIM),
                    DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-    fill_rect(hdc, layout->fallen_toggle, country_show_fallen ? RGB(87, 93, 78) : RGB(43, 49, 52));
-    draw_center_text(hdc, layout->fallen_toggle, tr("Show Fallen Countries", "显示已灭亡国家"), ui_theme_color(UI_COLOR_TEXT));
+    ui_clay_draw_pill_button(hdc, layout->fallen_toggle,
+                             country_show_fallen ? tr("Show Active Countries", "显示活跃国家") :
+                                                   tr("Show Fallen Countries", "显示已灭亡国家"),
+                             ui_clay_state_for_rect(layout->fallen_toggle, hover_x, hover_y, country_show_fallen, 0));
     if (layout->selected_detail) {
-        fill_rect(hdc, layout->back_to_list, RGB(43, 49, 52));
-        draw_center_text(hdc, layout->back_to_list, tr("All Countries / Back to list", "全部国家 / 返回列表"),
-                         ui_theme_color(UI_COLOR_TEXT));
+        ui_clay_draw_pill_button(hdc, layout->back_to_list, tr("All Countries / Back to list", "全部国家 / 返回列表"),
+                                 ui_clay_state_for_rect(layout->back_to_list, hover_x, hover_y, 0, 0));
         draw_country_selected_summary(hdc, layout->selected_summary, displayed_country());
         draw_detail_tabs(hdc, layout);
         return;
@@ -301,9 +329,8 @@ static void draw_country_list(HDC hdc, const CountryPanelLayout *layout) {
     }
     draw_scrollbar(hdc, layout->list_viewport, layout->list_scroll, layout->list_max_scroll);
     if (layout->card_count == 0) {
-        draw_text_rect(hdc, layout->detail_viewport,
-                       tr("No alive countries. Toggle fallen countries for historical entries.",
-                          "没有存活国家。可切换显示已灭亡国家查看历史条目。"),
+        draw_text_rect(hdc, layout->detail_viewport, country_show_fallen ?
+                       tr("No fallen countries.", "没有已灭亡国家。") : tr("No active countries.", "没有活跃国家。"),
                        ui_theme_color(UI_COLOR_TEXT_MUTED), DT_WORDBREAK | DT_END_ELLIPSIS);
     }
 }
@@ -321,7 +348,6 @@ static void draw_scrollbar(HDC hdc, RECT viewport, int scroll, int max_scroll) {
     fill_rect(hdc, track, RGB(40, 47, 52));
     fill_rect(hdc, thumb, RGB(115, 130, 138));
 }
-
 void draw_country_panel(HDC hdc, RECT client, int x, HFONT title_font, HFONT body_font) {
     CountryPanelLayout layout;
     int civ_id = displayed_country();
@@ -340,7 +366,7 @@ void draw_country_panel(HDC hdc, RECT client, int x, HFONT title_font, HFONT bod
                                     layout.detail_viewport.top - layout.detail_scroll +
                                     country_detail_content_height(civ_id) + 80);
         SelectClipRgn(hdc, clip);
-        draw_country_detail_content(hdc, &cursor, civ_id, title_font, body_font);
+        if (profiling_switch_enabled(PROFILING_SWITCH_SIDE_PANEL_DETAIL)) draw_country_detail_content(hdc, &cursor, layout.detail_viewport, layout.detail_scroll, civ_id, title_font, body_font);
         SelectClipRgn(hdc, NULL);
         DeleteObject(clip);
         draw_scrollbar(hdc, layout.detail_viewport, layout.detail_scroll, layout.detail_max_scroll);
@@ -385,11 +411,19 @@ int country_panel_hit_test(RECT client, int mouse_x, int mouse_y) {
                                                             layout.detail_scroll, mouse_x, mouse_y);
         if (diplomacy_hit != COUNTRY_PANEL_HIT_NONE) { country_panel_snapshot_end(owned, snapshot); return diplomacy_hit; }
     }
+    if (layout.selected_detail && country_detail_subtab == COUNTRY_DETAIL_DECISION) {
+        int decision_hit = country_decision_subtab_hit_test(layout.detail_viewport, layout.detail_scroll,
+                                                            mouse_x, mouse_y);
+        if (decision_hit >= 0) {
+            country_panel_snapshot_end(owned, snapshot);
+            return COUNTRY_PANEL_HIT_DECISION_VIEW_BASE - decision_hit;
+        }
+    }
     if (country_detail_civil_unrest_hit(layout.detail_viewport, mouse_x, mouse_y)) {
         country_panel_snapshot_end(owned, snapshot);
         return COUNTRY_PANEL_HIT_CIVIL_UNREST;
     }
-    if (country_detail_vassal_action_hit(layout.detail_viewport, mouse_x, mouse_y) >= 0) {
+    if (country_detail_vassal_action_hit(layout.detail_viewport, mouse_x, mouse_y).action != COUNTRY_VASSAL_ACTION_NONE) {
         country_panel_snapshot_end(owned, snapshot);
         return COUNTRY_PANEL_HIT_VASSAL_ACTION;
     }
@@ -417,16 +451,16 @@ int country_panel_hit_test(RECT client, int mouse_x, int mouse_y) {
     return COUNTRY_PANEL_HIT_NONE;
 }
 
-int country_panel_vassal_action_target(RECT client, int mouse_x, int mouse_y) {
+CountryVassalActionHit country_panel_vassal_action_target(RECT client, int mouse_x, int mouse_y) {
     CountryPanelLayout layout;
     const RenderSnapshot *snapshot;
     int owned;
-    int result;
+    CountryVassalActionHit result = {COUNTRY_VASSAL_ACTION_NONE, -1};
     snapshot = country_panel_snapshot_begin(&owned);
     country_panel_layout_build(client, &layout);
     if (!snapshot || !layout.selected_detail) {
         country_panel_snapshot_end(owned, snapshot);
-        return -1;
+        return result;
     }
     result = country_detail_vassal_action_hit(layout.detail_viewport, mouse_x, mouse_y);
     country_panel_snapshot_end(owned, snapshot);

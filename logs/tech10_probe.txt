@@ -1,12 +1,12 @@
-tech_stage=1 year=67 month=1 civ=3 name=Dragonhelm Empire
-tech_stage=2 year=134 month=1 civ=3 name=Dragonhelm Empire
-tech_stage=3 year=204 month=1 civ=3 name=Dragonhelm Empire
-tech_stage=4 year=274 month=3 civ=8 name=Ashenreach Realm
-tech_stage=5 year=335 month=3 civ=8 name=Ashenreach Realm
-tech_stage=6 year=396 month=3 civ=8 name=Ashenreach Realm
-tech_stage=7 year=457 month=3 civ=8 name=Ashenreach Realm
-tech_stage=8 year=518 month=3 civ=8 name=Ashenreach Realm
-tech_stage=9 year=576 month=3 civ=8 name=Ashenreach Realm
-tech_stage=10 year=634 month=3 civ=8 name=Ashenreach Realm
-result reached_stage10=yes elapsed_months=7610 elapsed_years=634 max_stage=10 civ=8 sim_ms=34812 avg_ms_per_month=4.575
+tech_stage=1 year=67 month=1 civ=3 name=Frostvale Compact
+tech_stage=2 year=134 month=1 civ=3 name=Frostvale Compact
+tech_stage=3 year=201 month=1 civ=3 name=Frostvale Compact
+tech_stage=4 year=269 month=6 civ=22 name=Valorian Dominion
+tech_stage=5 year=336 month=6 civ=22 name=Valorian Dominion
+tech_stage=6 year=397 month=6 civ=22 name=Valorian Dominion
+tech_stage=7 year=458 month=7 civ=16 name=Thornwatch Kingdom
+tech_stage=8 year=519 month=7 civ=16 name=Thornwatch Kingdom
+tech_stage=9 year=600 month=3 civ=24 name=Redwyvern Dominion
+tech_stage=10 year=709 month=3 civ=7 name=HoshinoTsuki Great State
+result reached_stage10=yes elapsed_months=8510 elapsed_years=709 max_stage=10 civ=7 sim_ms=78219 avg_ms_per_month=9.193
 stage10_bonus expansion=120 resource=120 tech=110 deep_stability=99 deep_plague=0 defense=120 battle=15 annex=1

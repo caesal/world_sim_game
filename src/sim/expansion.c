@@ -1,10 +1,12 @@
 #include "expansion.h"
 
 #include "core/profiler.h"
+#include "sim/expansion_land_topology.h"
 #include "sim/maritime.h"
 #include "sim/population.h"
 #include "sim/regions.h"
 #include "sim/simulation.h"
+#include "sim/stability_decision.h"
 #include "sim/territory_integrity.h"
 #include "sim/technology.h"
 
@@ -37,6 +39,7 @@ static int expansion_stage(int civ_id) {
 void expansion_reset(void) {
     memset(next_expansion_month, 0, sizeof(next_expansion_month));
     memset(expansion_reasons, 0, sizeof(expansion_reasons));
+    expansion_land_topology_reset();
 }
 
 static int region_claimable_by_alive_civ(const NaturalRegion *region) {
@@ -88,29 +91,6 @@ static int expansion_retry_months(int civ_id) {
     return stage >= 3 ? 3 : (stage >= 2 ? 4 : 6);
 }
 
-static int region_has_near_owner_path(int region_id, int civ_id) {
-    const NaturalRegion *region = regions_get(region_id);
-    int i;
-
-    if (!region_claimable_by_alive_civ(region)) return 0;
-    for (i = 0; i < region->neighbor_count; i++) {
-        int neighbor = region->neighbors[i];
-        const NaturalRegion *near_region;
-        int j;
-
-        if (neighbor < 0 || neighbor >= region_count) continue;
-        near_region = regions_get(neighbor);
-        if (!near_region || !near_region->alive) continue;
-        if (near_region->owner_civ == civ_id) return 1;
-        if (!region_claimable_by_alive_civ(near_region)) continue;
-        for (j = 0; j < near_region->neighbor_count; j++) {
-            int next = near_region->neighbors[j];
-            if (next >= 0 && next < region_count && natural_regions[next].owner_civ == civ_id) return 1;
-        }
-    }
-    return 0;
-}
-
 static int owned_region_count_for_civ(int civ_id) {
     int i;
     int count = 0;
@@ -125,13 +105,17 @@ static void finalize_expansion_ai(int civ_id, ExpansionAIDiagnostics *ai) {
     ai->adjacent_unowned_regions = ai->land_adjacent_unowned_regions;
     ai->nearby_unowned_regions = ai->land_adjacent_unowned_regions + ai->land_nearby_unowned_regions;
     ai->port_unowned_regions = ai->port_candidate_regions;
-    ai->expansion_desire = ai->expansion_need + clamp(ai->land_adjacent_unowned_regions * 12 +
+    ai->raw_expansion_desire = ai->expansion_need + clamp(ai->land_adjacent_unowned_regions * 12 +
                            ai->land_nearby_unowned_regions * 5 +
                            ai->shallow_sea_reachable_regions * 8 +
                            ai->maritime_reachable_regions * 5 +
                            ai->deep_sea_reachable_regions * 3, 0, 90) +
                            civs[civ_id].expansion * 3 + civs[civ_id].logistics * 2;
-    ai->expansion_desire = ai->expansion_desire * ai->tech_expansion_percent / 100;
+    ai->raw_expansion_desire = ai->raw_expansion_desire * ai->tech_expansion_percent / 100;
+    ai->expansion_desire = stability_apply_expansion_desire_gate(civ_id, ai->raw_expansion_desire,
+                                                                 &ai->stability_expansion_penalty,
+                                                                 &ai->stability_blocked);
+    ai->stability_gate_mode = stability_mode_for_civ(civ_id);
     ai->claim_cooldown_months = expansion_cooldown_months(civ_id, *ai);
     ai->months_until_next_claim = max(0, next_expansion_month[civ_id] - simulation_month_index());
     ai->claim_budget = ai->months_until_next_claim > 0 ? 0 : 1;
@@ -139,25 +123,23 @@ static void finalize_expansion_ai(int civ_id, ExpansionAIDiagnostics *ai) {
 
 static ExpansionAIDiagnostics expansion_land_diagnostics(int civ_id, int resource_score) {
     ExpansionAIDiagnostics ai;
-    int i;
-    int viable_regions = 0;
+    ExpansionLandTopologyCounts topology;
 
     memset(&ai, 0, sizeof(ai));
     if (civ_id < 0 || civ_id >= civ_count || !civs[civ_id].alive) return ai;
+    (void)resource_score;
     ai.population_pressure = population_pressure_for_civ(civ_id);
-    ai.resource_pressure = clamp(22 - resource_score, 0, 22) * 4;
+    ai.resource_pressure = clamp(civs[civ_id].resource_pressure, 0, 100);
     ai.expansion_need = max(ai.population_pressure, ai.resource_pressure);
     ai.expansion_threshold = expansion_threshold_for_civ(civ_id);
     ai.tech_expansion_percent = technology_expansion_percent(civ_id);
-    for (i = 0; i < region_count; i++) {
-        const NaturalRegion *region = regions_get(i);
-        if (region) viable_regions++;
-        if (!region_claimable_by_alive_civ(region)) continue;
-        ai.global_unowned_regions++;
-        if (regions_region_has_owner_neighbor(i, civ_id)) ai.land_adjacent_unowned_regions++;
-        else if (region_has_near_owner_path(i, civ_id)) ai.land_nearby_unowned_regions++;
+    if (expansion_land_topology_counts(civ_id, &topology)) {
+        ai.global_unowned_regions = topology.global_unowned_regions;
+        ai.land_adjacent_unowned_regions = topology.land_adjacent_unowned_regions;
+        ai.land_nearby_unowned_regions = topology.land_nearby_unowned_regions;
+        ai.global_unowned_percent = topology.viable_regions > 0 ?
+            topology.global_unowned_regions * 100 / topology.viable_regions : 0;
     }
-    ai.global_unowned_percent = viable_regions > 0 ? ai.global_unowned_regions * 100 / viable_regions : 0;
     finalize_expansion_ai(civ_id, &ai);
     return ai;
 }
@@ -194,11 +176,17 @@ int expansion_civ_months_until_claim(int civ_id) {
     return max(0, next_expansion_month[civ_id] - simulation_month_index());
 }
 
+int expansion_civ_next_claim_month_index(int civ_id) {
+    return civ_id >= 0 && civ_id < MAX_CIVS ? next_expansion_month[civ_id] : 0;
+}
+
 static int expansion_attempts_for_civ(int civ_id, int resource_score, ExpansionAIDiagnostics ai) {
     int frontier_chance;
     int sea_targets = ai.shallow_sea_reachable_regions + ai.maritime_reachable_regions +
                       ai.deep_sea_reachable_regions;
 
+    if (!stability_allows_expansion_attempt(civ_id)) return 0;
+    if (ai.stability_gate_mode >= STABILITY_MODE_REORGANIZING) return 1;
     if (ai.expansion_desire < ai.expansion_threshold) {
         if (ai.land_adjacent_unowned_regions <= 0 && sea_targets <= 0) return 0;
         frontier_chance = clamp(14 + civs[civ_id].expansion * 2 + civs[civ_id].logistics +
@@ -278,6 +266,7 @@ static int region_expansion_score(int civ_id, int region_id, int resource_pressu
 
     if (!region_claimable_by_alive_civ(region)) return -1000000;
     if (!regions_region_has_owner_neighbor(region_id, civ_id)) return -1000000;
+    if (!stability_allows_expansion_region(civ_id, region_id)) return -1000000;
     if (region->capital_x < 0 || region->tile_count < 8) return -1000000;
 
     score = region->development_score + region->cradle_score / 2;
@@ -421,7 +410,10 @@ int expansion_work_step(ExpansionWorkState *work, char *log, size_t log_size) {
         int nearshore_window = ai.shallow_sea_reachable_regions > 0 &&
             (ai.land_adjacent_unowned_regions <= 2 ||
              ai.expansion_need >= ai.expansion_threshold + 8 || rnd(100) < 12);
-        if (ai.land_adjacent_unowned_regions <= 0 ||
+        if (!stability_allows_overseas_expansion(work->civ_id)) {
+            snprintf(expansion_reasons[work->civ_id], sizeof(expansion_reasons[work->civ_id]),
+                     "Stability gate blocks overseas expansion.");
+        } else if (ai.land_adjacent_unowned_regions <= 0 ||
             ai.expansion_need >= ai.expansion_threshold + 22 || nearshore_window) {
             int before = owned_region_count_for_civ(work->civ_id);
             profiler_add_expansion_claim_attempt(1);

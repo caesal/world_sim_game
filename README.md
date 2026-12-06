@@ -7,20 +7,103 @@ Create a small world map with several civilizations that can expand, form border
 
 ## Current Prototype
 
-Ver0.2.7 is a Windows graphical sandbox prototype written in C. The legacy
-frontend is still Win32/GDI, and this development branch also includes an SDL3
-frontend path for native macOS builds and future Windows SDL builds.
-The SDL frontend is still parity work in progress: it now uses the shared
-world-generation flow, simulation scheduler, render snapshots, and smoke tests,
-but its rendering and UI are not yet a full replacement for the Windows
-legacy GDI frontend.
+Ver0.3.7 is a Windows graphical sandbox prototype written in C.
 
-Ver0.2.7 is a stabilization release over Ver0.2.6.b focused on country-scoped
-event history, right-panel redraw stability, generation progress accuracy, map
-legend clarity, diplomacy/truce presentation, and release metadata consistency.
-It keeps the Ver0.2.6 shallow/deep water model, route-potential graph,
-snapshot-backed panels, natural-region diagnostics, hydrology layer, HSV color
-picker flow, and priority-based map label collision handling.
+Ver0.3.7 publishes one coherent, bounded monthly Decision snapshot for every
+alive civilization, including late civilization IDs. Selected-country Decision
+presentation reads the published snapshot only and performs no render-time
+Decision calculation. The Stability page now uses one Stability Intent meter,
+a fixed 2x3 factor composition, numeric-only Base Pressure, and no duplicate
+Disorder meter.
+
+Country Detail > Diplomacy > War now places the three newest completed
+principal-war summaries above the active war. Each compact localized record
+keeps the selected/local principal on the left and the opponent on the right,
+and preserves principal casualties, the exact result type, actual cession or
+indemnity direction, ending year and month, and duration. Each civilization
+persists exactly three bounded summaries.
+
+Ocean presentation now shares texture coordinates, native scale, phase, and
+sharpness inside and outside the playable map. Before world generation, the
+viewport uses that same ocean texture without ships, monsters, other
+world-dependent decoration, or a stale generated map. The save format is MAP21;
+MAP20 and older files are rejected without migration or backward compatibility.
+
+This release does not retune gameplay formulas, war outcomes, Decision
+formulas, world generation, climate, hydrology, routes, plague, diplomacy
+classification, or simulation-speed semantics.
+
+Ver0.3.6.c replaces the original illustrative climate-envelope background with
+the C2 statistically informed continuous tendency field. The calibration
+pipeline measured 28,561 effective climate-envelope configurations at all four
+map sizes with four calibration seeds and two independent holdout seeds:
+685,464 formal generated worlds in total. The background retains all seven
+climate tendency labels, blends uncertain transitions instead of presenting
+hard categorical predictions, and remains presentation-only. It does not alter
+the existing world-generation parameters, algorithms, phase order, or random
+streams.
+
+Ver0.3.6.b replaced the former single-column world setup form with a
+presentation-only four-tab control surface: Physical Terrain, Climate &
+Vegetation, Hydrology & Regions, and Legacy Modules. The new visual controls
+and the complete legacy form are bidirectionally synchronized through the
+existing integer configuration fields, so this release does not change world
+generation algorithms, phase order, save compatibility, or simulation rules.
+It adds a seven-axis read-only world fingerprint, direct and crossed relief
+handles, a four-corner climate tendency envelope, river and natural-region
+visual selectors, and a second synchronized Initial Civilizations entry.
+
+The climate background remains an explanatory tendency map rather than a
+prediction of generated biome coverage. The measured result found 79 of 81
+coordinates cross-stable across all six seeds and four map sizes; the two mixed
+coordinates remain blended instead of being assigned a false hard category.
+
+Ver0.3.6.a rebuilt the static physical world pipeline around coherent
+elevation, broad mountain systems, a fixed annual wind field, orographic
+moisture transport, climate-aware terrain, connected drainage, lakes, river
+confluences, mouths, deltas, and hydroclimate. Physical geography is generated
+once, published atomically, persisted as save-version-20 state, and remains
+immutable while the later civilization simulation runs.
+
+The release removes threshold-generated diagonal coast meshes at their source,
+supports low-ocean Extreme worlds with exact-sized river-path ownership, and
+prebuilds immutable map assets so panning, zooming, and Geography/Climate
+switching do not rerasterize static terrain, coasts, water, rivers, or wind.
+Rivers progressively reveal complete downstream-connected systems at
+100/150/225/300 percent zoom, with the full generated network at 300 percent.
+
+The named global plague model from Ver0.3.6 remains intact: bounded spore
+budgets, batched route-aware spread, fixed episode severity, exact
+monthly-equivalent mortality, duration-based immunity, plague disorder,
+bilingual structured announcements, persistent history, and linked outbreak
+probability controls all remain supported.
+
+The Plague panel now keeps fog and linked outbreak-probability controls above
+Live, Impact, and History views. Live shows the active episode or most recently
+completed episode. Impact prioritizes affected countries and the five cities
+with the most plague deaths. History compares the latest seven completed
+episodes across type, severity, duration, deaths, cities, countries, and spores.
+Probability changes apply immediately while no episode is active; changes made
+during an active episode are persisted as pending and apply when it ends.
+
+Future performance, stutter, scheduler, rendering, map-display, simulation
+speed, or Phase 6 validation must use an Extreme map, at least 26 placed
+civilizations, randomized physical map parameters, randomized advanced terrain
+preferences, more than 600 natural regions, 5x/max speed until at least five
+distinct civilizations reach technology stage 5, verify deep-sea routes
+transition from hidden/unrevealed to visible/revealed after unlock, include
+maximized Debug / Performance evidence, and use non-disruptive window handling
+when another fullscreen application is active.
+
+Validation note: Ver0.3.7 passed the ordered Rule 47 prerequisites and a fresh
+final-source Rule 39 acceptance run on 2026-08-09. The accepted run completed
+the required generated-world, regression, GUI, visual, performance, resource,
+and artifact checks with no known actionable defect. This release uses MAP21;
+MAP20 and older saves remain intentionally unsupported.
+Future performance, UI, map-display, simulation-speed, diplomacy, war, vassal,
+collapse, enclave, route, marker, plague, or population balance changes must
+remain evidence-based and pass the strict validation gate for the specific scope
+involved.
 
 You can:
 
@@ -43,7 +126,7 @@ You can:
 17. Use right-side tabs for selected info, civilization management, and map generation
 18. Tune ocean, mountain, desert, forest, and wetland generation from the map tab
 19. Generate cold regions from a randomized latitude axis instead of fixed top/bottom poles
-20. Use a higher-density 800x600 internal map grid with crisp tile rendering
+20. Use selectable Small, Medium, Large, and Extreme internal map grids with crisp tile rendering
 21. Drag the map with the right mouse button
 22. Keep peaceful contact borders stable while civilizations expand toward open land
 23. Show country, tile, combat, and province resources as compact image-icon metric blocks with hover labels
@@ -67,10 +150,15 @@ You can:
 41. Use a dedicated Diplomacy tab to inspect contacted civilizations, relation factors, diplomatic status, and war progress
 42. See selected-country military strength, capital garrison estimates, and province garrison estimates in the Diplomacy tab
 43. Keep the year/month top bar visible above the map and reduce white repaint flashes during tab or panel interaction
+44. Create named alliances, show them in a dedicated Alliance map view, and inspect alliance-aware diplomacy state
+45. Use player country actions for war, peace, vassalization, alliance formation, and alliance withdrawal
+46. Inspect relation score factors through diplomacy tooltips and Debug / Performance render spike attribution
+47. Keep Extreme-map 5x presentation smoother across Alliance, Country, Province, Routes, Geography, and Climate views
 44. Use city stage icons for outpost, village, town, city, capital, and harbor markers
 45. Show Chinese two-character stat labels beside icons when the UI language is Chinese
 46. Keep versioned design and review documents under `docs/official` and `docs/unofficial` with version-matched filenames
 47. Keep `.c` and `.h` files under the 500-line module size rule
+48. Use unified clay presentation primitives for World Setup controls without changing world-generation rules
 48. Draw smoother cartographic country borders, province borders, coastlines, political fills, labels, and subtle map grid overlays
 49. Render continuous river path objects instead of scattered tile-center fragments
 50. Restyle city, capital, harbor, hill, and mountain map markers toward an old political map look while reusing existing assets
@@ -80,6 +168,7 @@ You can:
 54. Replace flat plague events with persistent city outbreaks, percentage deaths, spread pressure, disorder impact, and dark green map visualization
 55. Cache expensive map render layers across ordinary repaints and avoid duplicate maritime route rebuilds during monthly simulation
 56. Cache diplomacy border contacts and population summaries so monthly updates do less repeated full-map aggregation
+57. Cache country decision diagnostics on the simulation side so RenderSnapshot publishing no longer recomputes them under the state read lock
 57. Split core shared types into narrower `constants.h`, `world_types.h`, and `sim_types.h` headers while keeping `game_types.h` as the compatibility entry point
 58. Document the current map-rendering and river-polish diagnostic for the next targeted cleanup pass
 59. Use a fast transformed cached-map preview while wheel zooming or right-drag panning, then rebuild high-quality layers after input settles
@@ -110,8 +199,12 @@ You can:
 84. Strengthen natural-region boundary costs around mountains, canyons, rivers, coastlines, and climate/ecology changes
 85. Track technology stages 1-10 for every civilization, with innovation and resources controlling progress
 86. Apply technology effects to expansion pace, resource output, deep-sea stability, defense, battle odds, and long-held vassals
+87. Use reusable Claymorphism widgets for selected top-bar, bottom-bar, side-panel handle, and pause-menu controls
+88. Preserve the application icon in both Makefile and build.bat builds through the shared Windows resource object
+89. Launch with `--no-activate` for validation runs that must not steal focus from the user's foreground app
+90. Draw the collapsed side-panel handle without an opaque square cache artifact over the map
 87. Use 0-100 disorder with monthly recovery/pressure drift, war-death and plague-death disorder impacts, and decade collapse checks
-88. Rework wars into 3-year battles using current soldiers, technology modifiers, real population casualties, peace pressure, and 20% bordering-province cession
+88. Rework wars into 2-year battles using current soldiers, technology modifiers, real population casualties, peace pressure, and 20% bordering-province cession
 89. Keep normal expansion focused on neighboring unowned natural regions before considering overseas targets
 90. Add a Country Dashboard back-to-list control so selected-country detail no longer traps the user away from all countries
 91. Smooth maritime route rendering so sea lanes curve through existing route points instead of exposing every pathfinding bend
@@ -125,6 +218,8 @@ You can:
 99. Add vassal governance burden to disorder as `min(100, 10n)` for direct vassal count
 100. Release vassals on overlord collapse and keep successor states independent after a vassal collapse
 101. Use a route-potential graph to precompute potential port nodes and shallow/deep route edges after world generation
+102. Keep side-panel tab clicks responsive at max speed by repainting the side panel through a narrow partial path instead of a synchronous full-window redraw
+103. Defer heavy full-map repaint work while input is waiting and reuse the cached backbuffer so 5x interaction remains responsive under render/simulation pressure
 102. Activate occupied region port sites deterministically so ordinary map sea lanes come from the same graph shown in the route-potential debug layer
 103. Render shallow and deep water as the visible water categories, with a soft visual gradient while gameplay still uses hard shallow/deep thresholds
 104. Collapse or expand the right sidebar while centering the map inside the actual available viewport
@@ -135,6 +230,32 @@ You can:
 109. Draw sea-lane dashes with stable world-distance rhythm and clearer shallow/deep colors and widths
 110. Gate diplomacy peace, tension, war starts, and map animations on current land or active sea-lane contact
 111. Fade disconnected known peace/tension relationships instead of allowing them to escalate without a current front
+112. Copy cached city, diplomacy, lane, and plague presentation data into RenderSnapshot instead of recomputing those summaries while holding the snapshot read lock
+113. Prime snapshot presentation caches before forced worldgen, load, and manual-action publishes so immediate UI views do not start with empty cache data
+114. Treat dead city cache slots as valid zero-summary entries so they do not keep city snapshot sections dirty forever
+115. Treat every natural region as one province with exactly one stable generated city slot
+116. Make port cities a subtype of that one city slot, with island landmasses guaranteed at least one port city
+117. Transfer war cessions by natural region rather than by legacy city-index province ids
+118. Show neutral generated settlement slots on the Regions map layer while hiding them on normal gameplay layers
+119. Show direct vassals in compact overview rows with colored name cells plus Release and Annex actions
+120. Select and locate a direct vassal by clicking its colored name cell without pausing the simulation
+121. Keep route-potential legend entries route-only while political mode shows city, capital, harbor, and harbor-capital glyph names
+122. Resolve active wars by attacker/defender peace-pressure roles instead of letting higher disorder invert the winner
+123. Record visible post-war history labels for surrender, military victory/defeat, negotiated truce, offensive halt, and severed-front interruption
+124. Vassalize a defeated country when no regions are actually ceded or when post-settlement disorder and cohesion cross the severe-instability thresholds
+125. Deduct cohesion when any civilization loses its capital, and give collapse/enclave successor countries parent cohesion plus a bounded random bonus
+126. Apply Claymorphism Phase 4 presentation to Country lists, selected summaries, overview metric chips, action pills, diplomacy tabs, diplomacy cards, semantic relation accents, truce spacing, and vassal hierarchy rows
+127. Sort War & Truce relations with active wars first, then truces by remaining duration from longest to shortest
+128. Use selected-country action buttons for Declare War, Peace, Vassalize, and Civil Unrest in one row
+129. Target Declare War and Vassalize commands with dynamic red or purple arrows and top stacked notifications
+130. End a selected country's active direct wars through no-winner Peace commands
+131. Route side-panel tab switching through normal invalidation to reduce direct-paint flicker
+132. Run one bilingual named global plague episode at a time on a 20-year schedule with a rolling 100-year outbreak cap
+133. Spread plague through cached land, shallow-sea, and unlocked deep-sea contacts with bounded batched spore decisions
+134. Track fixed episode severity, exact monthly-equivalent mortality, duration-based immunity, plague disorder, and seven completed-episode comparisons
+135. Inspect active or latest plague data through Live, affected countries and top-five cities through Impact, and completed episodes through History
+136. Adjust linked No plague, Small, Medium, and Large outbreak probabilities while preserving an exact total of 100 percent
+137. Save effective and pending plague probabilities in save version 19, applying active-episode changes only after that episode ends
 
 ## Controls
 
@@ -158,33 +279,25 @@ You can:
 18. In the Map tab, drag generation sliders to adjust the next generated world
 19. Hold right mouse button and drag the map to pan
 20. Hover over compact stat blocks in the right panel to see their meaning
+21. In the Plague panel, adjust the four linked outbreak probabilities and use Apply or Reset; active-episode changes become effective after the episode ends
 
 ## Build
 
-### Windows Legacy GDI
-
-Install a C compiler such as MSYS2 MinGW GCC. On Windows, `make` defaults to the
-legacy GDI executable:
+Install a C compiler such as MSYS2 MinGW GCC. If `make` is installed, run:
 
 ```bash
 make
 ./world_sim.exe
 ```
 
-You can also call the target explicitly:
-
-```bash
-make legacy
-./world_sim.exe
-```
-
-`build.bat` uses the same legacy source list:
+On Windows, `build.bat` uses the same source list:
 
 ```bat
 build.bat
 world_sim.exe
 ```
 
+The full source list changes as modules are split, so `Makefile` and `build.bat` are the canonical build commands.
 If you are using PowerShell, add the MSYS2 compiler folder for the current terminal session first:
 
 ```powershell
@@ -192,57 +305,6 @@ $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
 .\build.bat
 .\world_sim.exe
 ```
-
-### macOS SDL
-
-Install SDL3 and SDL_ttf through Homebrew:
-
-```bash
-brew install pkg-config sdl3 sdl3_ttf
-```
-
-On macOS, `make` defaults to the SDL frontend:
-
-```bash
-make
-./world_sim
-```
-
-This executable is the native SDL parity path, but it is still incomplete
-compared with the Windows legacy frontend. Use the smoke commands below for
-automated macOS checks while render/UI parity work continues.
-
-To create a local app bundle:
-
-```bash
-make mac-app
-open "World Sim.app"
-```
-
-The SDL frontend has a terminal smoke test that generates a world and advances
-one month without opening a window. It also has a longer technology progression
-smoke test:
-
-```bash
-./world_sim --smoke
-./world_sim --smoke-tech10
-```
-
-### Windows SDL
-
-Install SDL3 and SDL_ttf development packages for your Windows toolchain, then
-build the SDL target:
-
-```bash
-make sdl
-./world_sim_sdl.exe
-```
-
-From macOS, cross-compiling `world_sim_sdl.exe` additionally requires a MinGW
-Windows compiler and Windows SDL3/SDL_ttf import libraries; the Homebrew SDL
-libraries are macOS libraries and cannot be linked into a Windows executable.
-
-The full source list changes as modules are split, so `Makefile` and `build.bat` are the canonical build commands.
 
 ## Source Layout
 
@@ -259,8 +321,7 @@ The full source list changes as modules are split, so `Makefile` and `build.bat`
 11. `src/world` contains support modules for generation, smoothing, noise, rivers, ports, and terrain queries
 12. `src/sim` contains civilization metrics, province logic, population, plague, ports, maritime, diplomacy, expansion, and war simulation submodules
 13. `assets/icons` contains the PNG icons used by the right-side information panel
-14. `src/platform` contains narrow platform compatibility and the SDL frontend
-15. `Makefile` contains the canonical build command
-16. `build.bat` mirrors the same legacy source list for Windows command prompts
-17. `docs/official` contains current universal documentation and versioned change summaries
-18. `docs/unofficial` contains historical side docs, review notes, design PDFs, and the version log used during development
+14. `Makefile` contains the canonical build command
+15. `build.bat` mirrors the same source list for Windows command prompts
+16. `docs/official` contains current universal documentation and versioned change summaries
+17. `docs/unofficial` contains historical side docs, review notes, design PDFs, and the version log used during development

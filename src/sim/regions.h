@@ -34,6 +34,7 @@ typedef struct {
     int disconnected_months;
     int disconnected_component_id;
     int name_id;
+    int name_heritage;
 } NaturalRegion;
 
 extern NaturalRegion natural_regions[MAX_NATURAL_REGIONS];
@@ -43,12 +44,16 @@ void regions_reset(void);
 void regions_generate(int region_size_value);
 const NaturalRegion *regions_get(int region_id);
 int regions_target_size_from_slider(int value);
+int regions_max_count_for_map_size(int map_size);
+int regions_max_count_for_dimensions(int width, int height);
+int regions_generation_cap(void);
 int regions_estimated_count_for_settings(int width, int height, int ocean_percent,
                                          int region_size_value, int *cap_reached);
 int regions_select_spawn_region(int preferred_x, int preferred_y, int *out_region_id, int *out_x, int *out_y);
 int regions_claim_as_province(int region_id, int owner, int city_id);
 int regions_region_for_city(int city_id);
 int regions_region_has_owner_neighbor(int region_id, int owner);
+int regions_owned_count_for_civ(int civ_id);
 void regions_claim_cache_reset(void);
 int regions_claim_for_civ(int region_id, int owner, int preferred_city_id, int create_city);
 

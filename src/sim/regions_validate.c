@@ -1,19 +1,16 @@
 #include "regions_validate.h"
-
 #include "core/game_types.h"
 #include "sim/region_boundary.h"
+#include "sim/regions_balance.h"
 #include "sim/regions.h"
 #include "sim/regions_shape.h"
 #include "world/terrain_query.h"
-
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
 #define MAX_SPLIT_PARTS 4
 #define MAX_COMPONENTS 96
-
 typedef struct {
     int tile_count;
     int min_x, min_y, max_x, max_y;
@@ -25,26 +22,21 @@ typedef struct {
     int compactness;
     int protected_shape;
 } RegionMeasure;
-
 static RegionValidationStats last_stats;
 static RegionMeasure measure[MAX_NATURAL_REGIONS];
 static unsigned char seen[MAX_MAP_H][MAX_MAP_W];
 static int work_assign[MAX_MAP_W * MAX_MAP_H];
 static int work_cost[MAX_MAP_W * MAX_MAP_H];
 static int queue_cells[MAX_MAP_W * MAX_MAP_H];
-
 static int cell_index(int x, int y) { return y * MAX_MAP_W + x; }
 static int in_map(int x, int y) { return x >= 0 && y >= 0 && x < MAP_W && y < MAP_H; }
-
 static int region_tile(int x, int y, int id) {
     return in_map(x, y) && world[y][x].region_id == id && is_land(world[y][x].geography);
 }
-
 static int is_protected_geography(Geography g) {
     return g == GEO_ISLAND || g == GEO_DELTA || g == GEO_MOUNTAIN ||
            g == GEO_CANYON || g == GEO_WETLAND || g == GEO_COAST;
 }
-
 static void reset_measure(void) {
     int i;
     memset(measure, 0, sizeof(measure));
@@ -55,11 +47,9 @@ static void reset_measure(void) {
         measure[i].max_y = -1;
     }
 }
-
 static void measure_basic(void) {
     static const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     int x, y, d, i;
-
     reset_measure();
     for (y = 0; y < MAP_H; y++) {
         for (x = 0; x < MAP_W; x++) {
@@ -95,7 +85,6 @@ static void measure_basic(void) {
         m->compactness = m->tile_count * 100 / max(1, area);
     }
 }
-
 static int add_neighbor_score(int *ids, int *scores, int *count, int id, int score) {
     int i;
     if (id < 0 || id >= region_count) return 0;
@@ -111,8 +100,8 @@ static int add_neighbor_score(int *ids, int *scores, int *count, int id, int sco
     (*count)++;
     return 1;
 }
-
-static int best_neighbor_for_region(int id, int allow_strong) {
+static int best_neighbor_for_region(int id, int allow_strong, int target_size,
+                                    RegionSizeBand band, int force_merge) {
     static const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     int ids[MAX_REGION_NEIGHBORS * 3];
     int scores[MAX_REGION_NEIGHBORS * 3];
@@ -120,7 +109,6 @@ static int best_neighbor_for_region(int id, int allow_strong) {
     int x, y, d, i;
     int best = -1, best_score = INT_MIN;
     RegionMeasure *m = &measure[id];
-
     memset(ids, 0, sizeof(ids));
     memset(scores, 0, sizeof(scores));
     for (y = m->min_y; y <= m->max_y; y++) {
@@ -140,14 +128,15 @@ static int best_neighbor_for_region(int id, int allow_strong) {
         }
     }
     for (i = 0; i < count; i++) {
-        if (scores[i] > best_score) {
-            best_score = scores[i];
+        int score = regions_merge_target_score(m->tile_count, measure[ids[i]].tile_count,
+                                               target_size, band, force_merge, scores[i]);
+        if (score > best_score) {
+            best_score = score;
             best = ids[i];
         }
     }
-    return best;
+    return best_score > -1000000 ? best : -1;
 }
-
 static int best_neighbor_for_component(int id, int comp, int allow_strong) {
     static const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     int ids[MAX_REGION_NEIGHBORS * 3];
@@ -156,7 +145,6 @@ static int best_neighbor_for_component(int id, int comp, int allow_strong) {
     int x, y, d, i;
     int best = -1, best_score = INT_MIN;
     RegionMeasure *m = &measure[id];
-
     memset(ids, 0, sizeof(ids));
     memset(scores, 0, sizeof(scores));
     for (y = m->min_y; y <= m->max_y; y++) {
@@ -182,20 +170,16 @@ static int best_neighbor_for_component(int id, int comp, int allow_strong) {
     }
     return best;
 }
-
 static int merge_tiny_regions_pass(int target_size) {
-    int tiny_limit = max(16, target_size / 4);
-    int protected_limit = max(10, target_size / 8);
+    RegionSizeBand band = regions_size_band(target_size);
     int changed = 0;
     int i, x, y;
-
     measure_basic();
     for (i = 0; i < region_count; i++) {
         int best;
-        if (measure[i].tile_count <= 0 || measure[i].tile_count >= tiny_limit) continue;
+        if (measure[i].tile_count <= 0 || measure[i].tile_count >= band.hard_min) continue;
         last_stats.tiny_regions++;
-        if (measure[i].protected_shape && measure[i].tile_count >= protected_limit) continue;
-        best = best_neighbor_for_region(i, measure[i].tile_count < protected_limit);
+        best = best_neighbor_for_region(i, 1, target_size, band, 1);
         if (best < 0) continue;
         for (y = measure[i].min_y; y <= measure[i].max_y; y++) {
             for (x = measure[i].min_x; x <= measure[i].max_x; x++) {
@@ -207,7 +191,6 @@ static int merge_tiny_regions_pass(int target_size) {
     }
     return changed;
 }
-
 static int flood_component(int sx, int sy, int id, int comp) {
     static const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     int head = 0, tail = 0, count = 0;
@@ -233,18 +216,18 @@ static int flood_component(int sx, int sy, int id, int comp) {
     }
     return count;
 }
-
 static int reassign_disconnected_components(void) {
     int changed = 0;
     int id, x, y;
-
     measure_basic();
     memset(seen, 0, sizeof(seen));
     for (id = 0; id < region_count; id++) {
         int comp_count = 0;
         int comp_size[MAX_COMPONENTS];
+        int comp_region[MAX_COMPONENTS];
         int best_comp = 0, best_size = 0;
         if (measure[id].tile_count <= 0) continue;
+        memset(comp_region, -1, sizeof(comp_region));
         for (y = measure[id].min_y; y <= measure[id].max_y; y++) {
             for (x = measure[id].min_x; x <= measure[id].max_x; x++) {
                 if (!region_tile(x, y, id) || seen[y][x]) continue;
@@ -271,6 +254,18 @@ static int reassign_disconnected_components(void) {
                 if (best >= 0) {
                     world[y][x].region_id = best;
                     changed++;
+                } else if (region_count < regions_generation_cap()) {
+                    if (comp_region[comp] < 0) {
+                        comp_region[comp] = region_count;
+                        natural_regions[region_count].id = region_count;
+                        natural_regions[region_count].owner_civ = -1;
+                        natural_regions[region_count].city_id = -1;
+                        region_count++;
+                    }
+                    world[y][x].region_id = comp_region[comp];
+                    changed++;
+                } else {
+                    last_stats.cap_reached = 1;
                 }
             }
         }
@@ -278,7 +273,6 @@ static int reassign_disconnected_components(void) {
     last_stats.disconnected_reassigned += changed;
     return changed;
 }
-
 static int choose_center_seed(int id, int *out_x, int *out_y) {
     RegionMeasure *m = &measure[id];
     int cx = m->sum_x / max(1, m->tile_count);
@@ -300,7 +294,6 @@ static int choose_center_seed(int id, int *out_x, int *out_y) {
     }
     return best_dist < INT_MAX;
 }
-
 static void choose_far_seed(int id, int part, int *seed_x, int *seed_y) {
     RegionMeasure *m = &measure[id];
     int best_score = -1, best_x = seed_x[0], best_y = seed_y[0];
@@ -324,11 +317,10 @@ static void choose_far_seed(int id, int part, int *seed_x, int *seed_y) {
     seed_x[part] = best_x;
     seed_y[part] = best_y;
 }
-
 static int split_huge_region(int id, int target_size) {
     static const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     int pieces = clamp(measure[id].tile_count / max(1, target_size), 2, MAX_SPLIT_PARTS);
-    int available = MAX_NATURAL_REGIONS - region_count;
+    int available = regions_generation_cap() - region_count;
     int seed_x[MAX_SPLIT_PARTS], seed_y[MAX_SPLIT_PARTS];
     int part_count[MAX_SPLIT_PARTS] = {0};
     int part_region[MAX_SPLIT_PARTS];
@@ -394,23 +386,22 @@ static int split_huge_region(int id, int target_size) {
     last_stats.huge_split += pieces - 1;
     return pieces - 1;
 }
-
 static int split_huge_regions_pass(int target_size) {
-    int huge_limit = max(target_size * 5 / 2, target_size + 80);
+    RegionSizeBand band = regions_size_band(target_size);
+    int huge_limit = band.hard_max;
     int changed = 0, i;
     measure_basic();
     for (i = 0; i < region_count; i++) {
         if (measure[i].tile_count <= huge_limit) continue;
         last_stats.huge_regions++;
         if (split_huge_region(i, target_size) > 0) changed++;
-        if (region_count >= MAX_NATURAL_REGIONS) {
+        if (region_count >= regions_generation_cap()) {
             last_stats.cap_reached = 1;
             break;
         }
     }
     return changed;
 }
-
 static int smooth_slivers_pass(void) {
     static const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     int changed = 0, x, y, d;
@@ -449,7 +440,6 @@ static int smooth_slivers_pass(void) {
     last_stats.sliver_smoothed += changed;
     return changed;
 }
-
 static void update_final_quality_stats(void) {
     int i, total = 0, active = 0;
     last_stats.smallest_region_size = INT_MAX; last_stats.largest_region_size = 0; last_stats.worst_elongation = 0;
@@ -474,7 +464,6 @@ static void update_final_quality_stats(void) {
     last_stats.worst_fill_percent = regions_shape_last_worst_fill_percent();
     last_stats.worst_perimeter_area = regions_shape_last_worst_perimeter_area();
 }
-
 void regions_validate_postprocess(int target_size) {
     char buffer[256];
     memset(&last_stats, 0, sizeof(last_stats));
@@ -494,6 +483,16 @@ void regions_validate_postprocess(int target_size) {
              last_stats.sliver_smoothed, last_stats.cap_reached);
     OutputDebugStringA(buffer);
 }
-
-void regions_validate_light_postprocess(int target_size) { reassign_disconnected_components(); smooth_slivers_pass(); merge_tiny_regions_pass(max(24, target_size * 2 / 3)); reassign_disconnected_components(); measure_basic(); update_final_quality_stats(); }
+void regions_validate_light_postprocess(int target_size) {
+    int pass;
+    reassign_disconnected_components();
+    smooth_slivers_pass();
+    merge_tiny_regions_pass(target_size);
+    for (pass = 0; pass < 4; pass++) {
+        split_huge_regions_pass(target_size);
+        reassign_disconnected_components();
+    }
+    measure_basic();
+    update_final_quality_stats();
+}
 const RegionValidationStats *regions_validate_last_stats(void) { return &last_stats; }

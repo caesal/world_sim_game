@@ -1,4 +1,5 @@
 ﻿#include "render_common.h"
+#include "render/map_display_policy.h"
 
 #include "ui/ui_l10n.h"
 
@@ -51,6 +52,12 @@ void fill_rect_alpha(HDC hdc, RECT rect, COLORREF color, BYTE alpha) {
     SelectObject(memory_dc, old_bitmap);
     DeleteDC(memory_dc);
     DeleteObject(bitmap);
+}
+
+COLORREF readable_text_color(COLORREF background) {
+    int r = GetRValue(background), g = GetGValue(background), b = GetBValue(background);
+    int luminance = (r * 299 + g * 587 + b * 114) / 1000;
+    return luminance >= 150 ? RGB(18, 22, 24) : RGB(248, 246, 236);
 }
 
 void draw_text_line(HDC hdc, int x, int y, const char *text, COLORREF color) {
@@ -175,6 +182,63 @@ COLORREF overview_color(int x, int y) {
     return blend_color(color, RGB(236, 230, 198), clamp((55 - elev) / 4, 0, 12));
 }
 
+static double hue_component(double p, double q, double t) {
+    if (t < 0.0) t += 1.0;
+    if (t > 1.0) t -= 1.0;
+    if (t < 1.0 / 6.0) return p + (q - p) * 6.0 * t;
+    if (t < 1.0 / 2.0) return q;
+    if (t < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+    return p;
+}
+
+static int color_byte(double value) {
+    return clamp((int)(value * 255.0 + 0.5), 0, 255);
+}
+
+COLORREF soften_political_color(COLORREF color) {
+    double r = GetRValue(color) / 255.0;
+    double g = GetGValue(color) / 255.0;
+    double b = GetBValue(color) / 255.0;
+    double max_v = r;
+    double min_v = r;
+    double h = 0.0;
+    double s = 0.0;
+    double l;
+
+    if (g > max_v) max_v = g;
+    if (b > max_v) max_v = b;
+    if (g < min_v) min_v = g;
+    if (b < min_v) min_v = b;
+    l = (max_v + min_v) * 0.5;
+
+    if (max_v != min_v) {
+        double d = max_v - min_v;
+        s = l > 0.5 ? d / (2.0 - max_v - min_v) : d / (max_v + min_v);
+        if (max_v == r) h = (g - b) / d + (g < b ? 6.0 : 0.0);
+        else if (max_v == g) h = (b - r) / d + 2.0;
+        else h = (r - g) / d + 4.0;
+        h /= 6.0;
+    }
+
+    if (s > POLITICAL_SATURATION_CAP) s = POLITICAL_SATURATION_CAP;
+    if (s > 0.0) {
+        double q = l < 0.5 ? l * (1.0 + s) : l + s - l * s;
+        double p = 2.0 * l - q;
+        r = hue_component(p, q, h + 1.0 / 3.0);
+        g = hue_component(p, q, h);
+        b = hue_component(p, q, h - 1.0 / 3.0);
+    } else {
+        r = l;
+        g = l;
+        b = l;
+    }
+    return RGB(color_byte(r), color_byte(g), color_byte(b));
+}
+
+COLORREF political_color_with_texture(COLORREF civ_color, COLORREF texture) {
+    return blend_color(soften_political_color(civ_color), texture, POLITICAL_TEXTURE_BLEND);
+}
+
 int point_in_rect_local(RECT rect, int x, int y) {
     return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 }
@@ -236,13 +300,15 @@ RECT metric_grid_rect(int x, int y, int box_w, int box_h, int index) {
 void draw_tooltip(HDC hdc, RECT client, const char *tooltip_text) {
     RECT tip;
     SIZE text_size;
-    int panel_left = client.right - side_panel_w;
+    int panel_left = client.right - ui_side_panel_reserved_width();
+    int max_width = side_panel_collapsed ? client.right - client.left - FORM_X_PAD * 2 :
+                    side_panel_w - FORM_X_PAD * 2;
     int width;
     int height = 26;
 
     if (!tooltip_text || hover_x < 0 || hover_y < 0) return;
     measure_text_utf8(hdc, tooltip_text, &text_size);
-    width = clamp(text_size.cx + 24, 120, side_panel_w - FORM_X_PAD * 2);
+    width = clamp(text_size.cx + 24, 120, max(120, max_width));
     tip.left = hover_x + 14;
     tip.top = hover_y + 18;
     tip.right = tip.left + width;
@@ -251,7 +317,7 @@ void draw_tooltip(HDC hdc, RECT client, const char *tooltip_text) {
         tip.right = client.right - FORM_X_PAD;
         tip.left = tip.right - width;
     }
-    if (tip.left < panel_left + FORM_X_PAD) {
+    if (!side_panel_collapsed && tip.left < panel_left + FORM_X_PAD) {
         tip.left = panel_left + FORM_X_PAD;
         tip.right = tip.left + width;
     }
@@ -268,10 +334,11 @@ void draw_tooltip(HDC hdc, RECT client, const char *tooltip_text) {
 }
 
 int visible_tile_bounds(RECT client, MapLayout layout, int *min_x, int *max_x, int *min_y, int *max_y) {
-    int view_left = client.left;
-    int view_top = TOP_BAR_H;
-    int view_right = client.right - side_panel_w;
-    int view_bottom = client.bottom - BOTTOM_BAR_H;
+    RECT viewport = get_map_viewport_rect(client);
+    int view_left = viewport.left;
+    int view_top = viewport.top;
+    int view_right = viewport.right;
+    int view_bottom = viewport.bottom;
 
     if (layout.draw_w <= 0 || layout.draw_h <= 0) return 0;
     if (view_right <= layout.map_x || view_bottom <= layout.map_y ||
@@ -287,39 +354,7 @@ int visible_tile_bounds(RECT client, MapLayout layout, int *min_x, int *max_x, i
 }
 
 COLORREF tile_display_color(int x, int y) {
-    COLORREF base;
-
-    switch (display_mode) {
-        case DISPLAY_CLIMATE:
-            base = climate_color(world[y][x].climate);
-            break;
-        case DISPLAY_GEOGRAPHY:
-            if (world_water_depth_at(x, y) != WATER_DEPTH_NONE) base = water_visual_color(x, y);
-            else base = blend_color(geography_color(world[y][x].geography), overview_color(x, y), 35);
-            break;
-        case DISPLAY_REGIONS:
-            base = overview_color(x, y);
-            if (world[y][x].region_id >= 0) {
-                int id = world[y][x].region_id;
-                COLORREF region_color = RGB(92 + (id * 37) % 112, 105 + (id * 53) % 96, 86 + (id * 29) % 104);
-                base = blend_color(base, region_color, 44);
-            }
-            break;
-        case DISPLAY_POLITICAL:
-            base = overview_color(x, y);
-            break;
-        case DISPLAY_ROUTE_POTENTIAL:
-            base = overview_color(x, y);
-            break;
-        case DISPLAY_ALL:
-            base = overview_color(x, y);
-            break;
-        case DISPLAY_OVERVIEW:
-        default:
-            base = overview_color(x, y);
-            break;
-    }
-    return base;
+    return map_display_policy_live_tile_color(x, y, display_mode);
 }
 
 int tile_left(MapLayout layout, int x) {

@@ -45,7 +45,7 @@ static void toggle_run(void) {
 static void generate_world(SdlMapRenderer *map) {
     sdl_worldgen_form_deactivate();
     sdl_worldgen_form_apply_initial_count();
-    game_request_new_world_with_callbacks(NULL, NULL);
+    game_request_new_world_with_progress(NULL);
     sdl_render_invalidate_map(map);
 }
 

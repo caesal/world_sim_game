@@ -1,23 +1,31 @@
 #include "simulation_month.h"
 
+#include "sim/alliance.h"
+#include "sim/civ_colors.h"
 #include "sim/diplomacy.h"
 #include "sim/civilization_metrics.h"
 #include "sim/collapse.h"
+#include "sim/decision_snapshot_cache.h"
 #include "sim/disorder.h"
+#include "sim/economy.h"
 #include "sim/expansion.h"
 #include "sim/maritime.h"
 #include "sim/plague.h"
 #include "sim/population.h"
 #include "sim/ports.h"
+#include "sim/stability_decision.h"
 #include "sim/province.h"
 #include "sim/simulation.h"
 #include "sim/technology.h"
 #include "sim/territory_integrity.h"
 #include "sim/vassal.h"
 #include "sim/war.h"
+#include "sim/world_announcement.h"
 #include "world/terrain_query.h"
 #include "core/dirty_flags.h"
+#include "core/plague_perf.h"
 #include "core/profiler.h"
+#include "core/render_snapshot_cache.h"
 
 #include <string.h>
 
@@ -31,6 +39,8 @@ enum {
     SIM_MONTH_TERRITORY,
     SIM_MONTH_DIPLOMACY,
     SIM_MONTH_CALENDAR,
+    SIM_MONTH_SNAPSHOT_CACHE,
+    SIM_MONTH_DECISION_CACHE,
     SIM_MONTH_DONE
 };
 
@@ -62,6 +72,8 @@ static const char *simulation_phase_name(int phase) {
         case SIM_MONTH_TERRITORY: return "Territory";
         case SIM_MONTH_DIPLOMACY: return "Diplomacy";
         case SIM_MONTH_CALENDAR: return "Calendar";
+        case SIM_MONTH_SNAPSHOT_CACHE: return "Snapshot Cache";
+        case SIM_MONTH_DECISION_CACHE: return "Decision Cache";
         default: return "Month";
     }
 }
@@ -117,7 +129,9 @@ static int compute_dynamic_adaptation(int civ_id, int resource_score) {
     hardship = clamp(10 - summary.habitability, 0, 10) + clamp(5 - summary.food, 0, 5) +
                clamp(5 - summary.water, 0, 5);
     social_capacity = civ->culture + civ->cohesion + civ->logistics + civ->innovation;
-    instability = civ->disorder / 10 + civ->disorder_plague / 20 + civ->disorder_migration / 20;
+    instability = civ->disorder / 10 +
+                  (plague_perf_system_enabled() ? civ->disorder_plague / 20 : 0) +
+                  civ->disorder_migration / 20;
     score = social_capacity / 4 + hardship / 3 + resource_diversity / 2 +
             clamp(18 - resource_score, 0, 10) / 3 - instability / 2;
     return clamp(score, 0, 10);
@@ -136,6 +150,7 @@ static int step_civilization_pressures(SimulationMonthState *state) {
         civ = &civs[i];
         resources = state->resource_scores[i];
         disorder_update_month(i, resources);
+        stability_decision_update_month(i);
         civ->adaptation = compute_dynamic_adaptation(i, resources);
     }
     return state->civ_pressure_cursor >= civ_count;
@@ -151,7 +166,6 @@ static void random_event(char *log, size_t log_size) {
     for (i = 0; i < civ_count; i++) {
         if (civs[i].alive) alive_ids[alive_count++] = i;
     }
-    if (plague_try_monthly_random_outbreak()) append_log(log, log_size, "Plague outbreak reported. ");
     if (alive_count == 0 || rnd(100) > 18) return;
     id = alive_ids[rnd(alive_count)];
     civ = &civs[id];
@@ -189,12 +203,18 @@ static int living_civilizations(void) {
     return living;
 }
 
+int simulation_month_should_stop_auto_run_for_living(int living) {
+    return living <= 0;
+}
+
 int simulation_month_begin(SimulationMonthState *state) {
     ProfilerCallTrace trace;
 
     if (!world_generated || !state) return 0;
     memset(state, 0, sizeof(*state));
     profiler_begin_month();
+    plague_perf_note_sim_skipped(0);
+    decision_snapshot_cache_cancel_building();
     state->active = 1;
     state->phase = SIM_MONTH_RESOURCES;
     state->run_quarterly = resource_pressure_due_this_month();
@@ -210,13 +230,15 @@ int simulation_month_begin(SimulationMonthState *state) {
 int simulation_month_run_next(SimulationMonthState *state) {
     DWORD phase_start;
     int phase_before;
+    const char *phase_profile_name;
     ProfilerCallTrace phase_trace;
 
     if (!state || !state->active) return 0;
     phase_before = state->phase;
+    phase_profile_name = simulation_phase_name(phase_before);
     phase_start = GetTickCount();
     phase_trace = profiler_call_begin();
-    profiler_set_current_job(simulation_phase_name(phase_before));
+    profiler_set_current_job(phase_profile_name);
     switch (state->phase) {
         case SIM_MONTH_RESOURCES:
             if (!state->run_quarterly) {
@@ -279,18 +301,18 @@ int simulation_month_run_next(SimulationMonthState *state) {
                     profiler_call_end("expansion_work_step", civ_id, -1, trace);
                 }
                 if (!expansion_work_done(&state->expansion_work)) {
-                    profiler_record_phase(simulation_phase_name(phase_before), (int)(GetTickCount() - phase_start));
-                    profiler_call_end(simulation_phase_name(phase_before), -1, -1, phase_trace);
+                    profiler_record_phase(phase_profile_name, (int)(GetTickCount() - phase_start));
+                    profiler_call_end(phase_profile_name, -1, -1, phase_trace);
                     return 1;
                 }
                 state->expansion_civ++;
-                profiler_record_phase(simulation_phase_name(phase_before), (int)(GetTickCount() - phase_start));
-                profiler_call_end(simulation_phase_name(phase_before), -1, -1, phase_trace);
+                profiler_record_phase(phase_profile_name, (int)(GetTickCount() - phase_start));
+                profiler_call_end(phase_profile_name, -1, -1, phase_trace);
                 return 1;
             }
             if (state->expansion_civ < civ_count) {
-                profiler_record_phase(simulation_phase_name(phase_before), (int)(GetTickCount() - phase_start));
-                profiler_call_end(simulation_phase_name(phase_before), -1, -1, phase_trace);
+                profiler_record_phase(phase_profile_name, (int)(GetTickCount() - phase_start));
+                profiler_call_end(phase_profile_name, -1, -1, phase_trace);
                 return 1;
             }
             if (dirty_revision_ownership() != state->territory_revision_before_expansion ||
@@ -298,11 +320,17 @@ int simulation_month_run_next(SimulationMonthState *state) {
                 ports_refresh_city_regions();
                 maritime_mark_routes_dirty();
                 diplomacy_mark_contacts_dirty();
+                civilization_repair_queued_color_conflicts(4);
             }
             state->phase = SIM_MONTH_PLAGUE;
             }
             break;
         case SIM_MONTH_PLAGUE:
+            if (!plague_perf_system_enabled()) {
+                plague_perf_note_sim_skipped(1);
+                state->phase = SIM_MONTH_RANDOM_EVENT;
+                break;
+            }
             {
                 ProfilerCallTrace trace = profiler_call_begin();
                 int done = plague_update_month_step(&state->plague_work, PLAGUE_CITY_STEP);
@@ -333,22 +361,72 @@ int simulation_month_run_next(SimulationMonthState *state) {
             state->phase = SIM_MONTH_CALENDAR;
             break;
         case SIM_MONTH_CALENDAR:
-            month++;
-            if (month > 12) {
-                month = 1;
-                year = clamp(year + 1, 0, 99999);
-                diplomacy_update_year();
-                vassal_update_year();
-                war_update_year();
-                territory_integrity_update_year();
-                if (year % 25 == 0) collapse_update_decade();
+            if (!state->calendar_started) {
+                month++;
+                if (month > 12) {
+                    month = 1;
+                    year = clamp(year + 1, 0, 99999);
+                    state->calendar_year_rollover = 1;
+                }
+                state->calendar_started = 1;
+                break;
             }
+            if (state->calendar_year_rollover && state->calendar_step < 6) {
+                switch (state->calendar_step) {
+                    case 0:
+                        phase_profile_name = "Economy Year";
+                        profiler_set_current_job("economy-calendar");
+                        if (!economy_update_year_step(&state->economy_year_cursor, 4)) break;
+                        state->calendar_step++;
+                        break;
+                    case 1:
+                        if (!state->diplomacy_alliance_year_started) {
+                            diplomacy_year_work_begin(&state->diplomacy_year_work);
+                            alliance_year_work_begin(&state->alliance_year_work);
+                            state->diplomacy_alliance_year_started = 1;
+                        }
+                        phase_profile_name = "Diplomacy Year";
+                        profiler_set_current_job("diplomacy-year");
+                        if (!diplomacy_update_year_step(&state->diplomacy_year_work, 12)) break;
+                        phase_profile_name = "Alliance Year";
+                        profiler_set_current_job("alliance-year");
+                        if (!alliance_update_year_step(&state->alliance_year_work, 96)) break;
+                        state->calendar_step++;
+                        break;
+                    case 2: phase_profile_name = "Vassal Year"; profiler_set_current_job("vassal-calendar"); vassal_update_year(); state->calendar_step++; break;
+                    case 3:
+                        phase_profile_name = "War Year";
+                        profiler_set_current_job("war-calendar");
+                        if (!war_update_year_step(&state->war_year_cursor, 1,
+                                                  &state->war_tail_cut_done,
+                                                  &state->war_year_changed)) break;
+                        state->calendar_step++;
+                        break;
+                    case 4: phase_profile_name = "Territory Year"; profiler_set_current_job("territory-integrity"); territory_integrity_update_year(); state->calendar_step++; break;
+                    case 5:
+                        phase_profile_name = year % 25 == 0 ? "Collapse Check" : "Calendar Year";
+                        if (year % 25 == 0) { profiler_set_current_job("collapse-check"); collapse_update_decade(); }
+                        state->calendar_step++;
+                        break;
+                }
+                break;
+            }
+            economy_update_month_all();
             collapse_update_immediate();
             if (state->log[0]) {
                 event_log_push_structured(EVENT_TYPE_DEBUG_NOTICE, EVENT_SEVERITY_INFO,
                                           -1, -1, -1, -1, 0, 0, state->log);
             }
-            if (living_civilizations() <= 1) auto_run = 0;
+            if (simulation_month_should_stop_auto_run_for_living(living_civilizations())) auto_run = 0;
+            state->phase = SIM_MONTH_SNAPSHOT_CACHE;
+            break;
+        case SIM_MONTH_SNAPSHOT_CACHE:
+            render_snapshot_cache_update_budgeted(16, 256, 1, 1);
+            decision_snapshot_cache_begin_generation();
+            state->phase = SIM_MONTH_DECISION_CACHE;
+            break;
+        case SIM_MONTH_DECISION_CACHE:
+            if (!decision_snapshot_cache_service_slice()) break;
             state->phase = SIM_MONTH_DONE;
             state->active = 0;
             break;
@@ -356,8 +434,8 @@ int simulation_month_run_next(SimulationMonthState *state) {
             state->active = 0;
             break;
     }
-    profiler_record_phase(simulation_phase_name(phase_before), (int)(GetTickCount() - phase_start));
-    profiler_call_end(simulation_phase_name(phase_before), -1, -1, phase_trace);
+    profiler_record_phase(phase_profile_name, (int)(GetTickCount() - phase_start));
+    profiler_call_end(phase_profile_name, -1, -1, phase_trace);
     return 1;
 }
 

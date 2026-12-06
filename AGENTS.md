@@ -1,60 +1,130 @@
 # Agent Instructions
 
-Future coding agents working in this repository must follow these rules:
+This repository-root file is the mandatory entry point for every agent. It is
+the highest-priority repository instruction file. Role and shared instruction
+files under `agents/` supplement this file and may make a rule stricter, but
+they may never weaken, bypass, or contradict it.
 
-1. Never add gameplay unless explicitly asked.
-2. Do not change existing behavior during refactor tasks.
-3. Do not rewrite algorithms unless needed for compilation.
-4. Do not rename public fields or functions unless explicitly requested.
-5. Keep the project compiling after every small step.
-6. Never include `.c` files from other `.c` files.
-7. Headers should contain declarations, typedefs, enums, structs, and function prototypes.
-8. Source files should contain implementations and private static helpers.
-9. Rendering code must not mutate simulation state.
-10. UI code should update configuration or issue commands, not directly rewrite world generation or simulation internals.
-11. World generation must not depend on UI, rendering, or civilization simulation.
-12. Simulation may depend on world data, but world generation must not depend on simulation.
-13. Prefer small refactor steps over one large rewrite.
-14. Update the build command or Makefile when adding source files.
-15. Keep every `.c` and `.h` file at 500 lines or less. If a file grows past that, split it by responsibility before adding more work.
-16. Before editing, produce a function-to-module plan. If code discovery invalidates the plan, stop and revise the plan before continuing.
-17. New files should not include `core/game_types.h` unless they truly need legacy global state. Prefer narrower headers such as `core/constants.h`, `core/world_types.h`, `core/sim_types.h`, or module-specific headers.
-18. If the user asks for discussion, analysis, a prompt, or explicitly says not to edit code, do not modify files or run builds. Inspect code only when needed, then produce findings, a plan, or an executable prompt.
-19. Before code search, build, test, Python scripts, `make`, or `build.bat` on Windows, prepend `C:\msys64\ucrt64\bin;C:\Users\c4esa\AppData\Local\Programs\Python\Python313` to `PATH`, then verify `gcc` and `python` resolve to the expected local tools.
-20. Player-visible logs must use structured event log entries with localization and stable civilization identity snapshots. Do not add new raw English `event_log_push` messages for gameplay, performance, diplomacy, expansion, collapse, plague, or debug events.
-21. UI and rendering paths should prefer `RenderSnapshot` or cached read models over live simulation globals. Do not hold simulation/state locks during expensive rendering, text layout, event formatting, map cache rebuilds, or other UI-only work.
-22. Any change adding per-frame, per-month, per-civilization, or per-pair work must identify whether it scans tiles, regions, cities, routes, or all civilization pairs. Hot-path full-map scans require dirty flags, caching, batching, or scheduler budgeting.
-23. New UI text must use the existing localization helpers and UTF-8-safe rendering path. Do not paste mojibake strings. Verify Chinese labels render correctly when the UI language is Chinese.
-24. After any change touching player-visible text, localization, UI labels, event logs, generated names, or text data files, run `make check-text` or `python tools/check_mojibake.py` and scan touched files for common mojibake markers such as `Ã`, `Â`, `�`, `æ€`, `å›`, `äº`, `ç§`, `æˆ`, `è®`, `ï¼`, and `ã€`. Fix confirmed mojibake at the source before final response.
-25. Do not blindly re-encode whole files to fix mojibake. Some files contain valid UTF-8 Chinese; only replace confirmed corrupted strings, keep files saved as UTF-8, and do not use corrupted strings as translation source of truth.
-26. If build output such as `world_sim.exe` is locked, do not kill processes, delete files, or force-unlock handles unless explicitly approved. Report the lock and use the approved build workflow.
-27. Keep gameplay constants, balance values, and feature rules in design or documentation files unless the user explicitly asks to encode them in repository instructions.
-28. For multi-part user requests, maintain an explicit checklist that covers every requested deliverable. Before final response, compare the checklist against the latest user message and the actual repository state; do not rely on memory.
-29. After any resume, reminder, heartbeat, context compaction, or user status question, first inspect the current repo/task state with commands such as `git status --short --branch`, recent `git log`, relevant files, or build artifacts before claiming what happened.
-30. Never say a build, test, commit, tag, or push succeeded unless the corresponding command was run in the current task context and its result was checked. If a previous attempt failed because an executable was locked, report that and use the approved temporary-target build workflow for verification.
-31. A scheduled automation or heartbeat is only a reminder, not completion of the work. When the thread wakes or the user asks for status, continue the task immediately and verify state before answering.
-32. For any request to release, push, or label a version, perform a release checklist before final response: update the active version marker, root `README.md`, `docs/README.md`, `docs/unofficial/version_log.md`, the version side doc, and any requested official docs/change summaries. If a file does not apply, explicitly note why.
-33. Before committing a version release, inspect staged content with `git status --short` and a summary such as `git diff --cached --stat`. Ensure new source files, data files, build lists, docs, and version metadata are all staged together when they are part of the requested version.
-34. Before saying code was pushed, verify `git push` succeeded, `git status --short --branch` is clean and aligned with the upstream branch, and the latest `git log --oneline -1` matches the intended release commit.
-35. If a version tag is created or updated, verify the tag points at the final release commit after all metadata/docs fixes. If a follow-up release metadata commit is made, move and push the tag again or clearly report that the tag intentionally remains on the earlier commit.
-36. When the user asks "did you push?", "is it done?", or a similar status question, do not answer from memory. Inspect branch, commit, tag, and remote state first, then answer with the exact commit/tag/push status.
-37. If a previous response missed an explicit user requirement, fix the repository state first when possible, then report the correction. Do not treat a partial push or partial documentation update as complete.
-38. After any gameplay, simulation, world generation, rendering, UI, localization, diplomacy, war, plague, population, route, or map display change, perform an executable game-flow regression before claiming completion unless the user explicitly requested discussion/prompt-only work. Launch the exe, use at least 25 civilizations, randomize three map-generation control groups/buttons, generate a map, run the simulation until at least one civilization reaches technology stage 10 or until a bounded timeout/checkpoint, and inspect UI/UX, map display, labels, routes, borders, diplomacy, war, vassals, collapse, plague, logs, and performance. Report any skipped step and why.
-39. For tiny isolated changes, run the smallest meaningful smoke test first, but do not claim broad gameplay safety unless the full game-flow regression in rule 38 was actually performed and checked.
+## 1. Required Reading And Role Routing
 
-## Code Review Rules
+Before inspection, planning, editing, building, validation, review, release, or
+prompt generation, identify the active role and read the required files in
+full. If a required file is absent or unreadable, stop and report that fact.
 
-The tracked code review source of truth is `docs/unofficial/ver0.1.4a_code_review_notes_for_codex.pdf`.
-Its version metadata is recorded in `docs/unofficial/ver0.1.4a_code_review_notes_for_codex.version.md`.
+| Active role | Required repository instructions |
+|---|---|
+| Every role | `AGENTS.md` |
+| Architect | `agents/ARCHITECT.md` |
+| Software Engineer | `agents/SOFTWARE_ENGINEER.md`, `agents/VALIDATION.md` |
+| Documentation Maintainer | `agents/DOCUMENTATION_MAINTAINER.md` |
+| Code Reviewer | `agents/CODE_REVIEWER.md`, `agents/VALIDATION.md` |
 
-When performing code review in this repository:
+Additional mandatory routing:
 
-1. Treat the PDF rules as binding review instructions.
-2. Review like an architecture reviewer, not a feature designer.
-3. Do not add new gameplay or suggest new gameplay unless it is required to fix architecture.
-4. Do not make code changes during review unless the user explicitly asks for implementation.
-5. First produce a review report focused on architecture, module boundaries, maintainability, file size, and build consistency.
-6. Check that no `.c` or `.h` file exceeds 500 lines; if one does, recommend a responsibility-based split.
-7. Report each issue with file, problem, why it matters, suggested solution, urgency, and whether it is refactor-only or gameplay-changing.
-8. Before each review, check whether the PDF or its version metadata changed. If the PDF changed, re-read it before reviewing.
-9. If any PDF instruction conflicts with this file or is unclear, ask the user before guessing.
+- UI, rendering, map presentation, localization, or interaction work must also
+  read `agents/UI_UX.md`.
+- Any request involving versioning, staging, committing, tagging, merging,
+  pushing, releasing, or worktree cleanup must also read `agents/RELEASE.md`.
+- Before preparing or reviewing a Software Engineer handoff, Architects must
+  also read `agents/SOFTWARE_ENGINEER.md`, `agents/VALIDATION.md`, and every
+  other shared file that the downstream prompt invokes.
+- Software Engineers must read the current worktree's own `AGENTS.md` and all
+  routed files before changing that worktree. A newer handoff policy supplied
+  from the primary repository remains binding when the selected baseline
+  predates it.
+- If the requested role is unclear, remain read-only and ask the user rather
+  than choosing broader permissions.
+
+## 2. Permission Boundaries And Git Prohibitions
+
+The active role is a permission boundary, not a title.
+
+- Architect, Documentation Maintainer, and Code Reviewer default to read-only.
+  They may edit only when the user explicitly authorizes that role to edit in
+  the current turn.
+- Discussion, analysis, diagnosis, inspection, review, planning, or prompt
+  requests are read-only. Do not edit files, build, run probes, operate the GUI,
+  commit, tag, push, merge, release, or clean up in those turns.
+- Software Engineer implementation permission covers only the approved task
+  scope. It does not imply Git publication or integration permission.
+- By default, no agent may stage, commit, tag, merge, push, release, delete a
+  worktree, or clean/reset/restore/discard repository state.
+- **No agent may commit to or push `dev` unless the user explicitly authorizes
+  that exact operation in the agent's current turn. This rule is absolute.**
+- PASS results, design approval, implementation approval, worktree creation,
+  validation completion, an Architect handoff, a prior-turn authorization, or
+  a version name never imply permission to commit or push to `dev`.
+- A `codex/<task-slug>` worktree branch also defaults to no staging, commit,
+  tag, push, merge, release, or cleanup. Each operation requires explicit user
+  authorization for that operation and target in the current turn.
+- Never use destructive Git or filesystem operations to simplify recovery.
+  Do not reset, clean, checkout, restore, overwrite, prune, or discard surviving
+  work unless the user explicitly authorizes the exact destructive action.
+- Do not kill, force-close, move, activate, or manipulate a user process merely
+  to unblock work. Follow the locked-executable and non-disruptive GUI rules in
+  `agents/VALIDATION.md`.
+
+## 3. Windows Toolchain Prelude
+
+Before Git inspection, code or file search, Python, build, test, probe, or GUI
+validation on Windows, run:
+
+```powershell
+$env:PATH='C:\msys64\ucrt64\bin;C:\Users\c4esa\AppData\Local\Programs\Python\Python313;' + $env:PATH
+Get-Command gcc
+Get-Command python
+```
+
+Use the verified tools for the rest of that shell session. Do not claim the
+prelude passed unless the commands were run and checked in the current task.
+
+## 4. Universal Product And Architecture Boundaries
+
+1. Never add or tune gameplay unless explicitly asked.
+2. Refactors must preserve existing behavior unless the approved task says
+   otherwise. Do not rewrite algorithms merely for style.
+3. Do not rename public fields or functions unless explicitly requested.
+4. Rendering must not mutate simulation state.
+5. UI code may update configuration or issue commands; it must not directly
+   rewrite world-generation or simulation internals.
+6. World generation must not depend on UI, rendering, or civilization
+   simulation. Simulation may depend on published world data.
+7. UI and rendering should use `RenderSnapshot` or cached read models instead
+   of live simulation globals. Do not hold simulation/state locks during
+   expensive rendering, formatting, text layout, or cache rebuilds.
+8. Player-visible gameplay events must use structured localized event entries
+   with stable identity snapshots. Do not add raw English gameplay log pushes.
+9. Keep every `.c` and `.h` file at 500 lines or less. Split by responsibility
+   before adding work that would exceed the limit.
+10. Never include a `.c` file from another `.c` file. Headers contain
+    declarations; source files contain implementations and private helpers.
+11. Prefer narrow headers. New files must not include `core/game_types.h`
+    unless they genuinely require legacy global state.
+12. Add every new source file to both `Makefile` and `build.bat` and keep the
+    source inventories identical.
+13. Before editing product code, write a function-to-module plan. If discovery
+    invalidates it, stop and revise the plan before continuing.
+14. Any new per-frame, per-month, per-civilization, per-route, per-city, or
+    per-pair work must identify its scan domain. Full-map or all-pair hot-path
+    work requires caching, dirty flags, batching, or scheduler budgeting.
+15. Keep gameplay constants and feature rules in design/task documentation
+    unless the user explicitly asks to encode them as repository policy.
+
+## 5. State, Recovery, And Reporting Integrity
+
+- Treat handoffs and prior reports as historical until verified live.
+- After a resume, reboot, interruption, compaction, heartbeat, or status
+  question, inspect the current branch, HEAD, tags, worktree status, relevant
+  files/artifacts, process state, and executable inventory before making claims.
+- Preserve dirty worktrees and failed validation artifacts. Create new evidence
+  attempts rather than replacing failures with blank logs or unrelated reruns.
+- Never say a build, probe, test, GUI run, commit, tag, merge, push, or release
+  succeeded unless that exact operation was run and checked in the current task
+  context.
+- A reminder or automation wake-up is not completion evidence.
+- Multi-part work requires an explicit checklist. Before the final response,
+  compare the latest user request with the actual repository state.
+- If an explicit requirement was missed, correct the state when authorized and
+  possible; otherwise report the precise gap. Do not call partial work complete.
+- Validation requirements, evidence order, and the final Rule 39 gate live in
+  `agents/VALIDATION.md` and remain mandatory whenever routed.

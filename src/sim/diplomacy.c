@@ -1,12 +1,20 @@
 ﻿#include "diplomacy.h"
 #include "sim/expansion.h"
+#include "core/dirty_flags.h"
+#include "sim/alliance.h"
+#include "sim/alliance_contact.h"
 #include "sim/diplomacy_borders.h"
+#include "sim/diplomacy_policy.h"
 #include "sim/maritime.h"
 #include "sim/regions.h"
 #include "war.h"
+#include "sim/diplomacy_relation_score.h"
+#include "sim/diplomacy_stability.h"
 #include "sim/war_front.h"
+#include "sim/war_desire.h"
 #include "sim/simulation.h"
 #include "sim/vassal.h"
+#include "sim/diplomacy_year.h"
 #include <stdio.h>
 #include <string.h>
 #ifndef DIPLOMACY_ENABLE_ADVANCED_STATES
@@ -14,12 +22,25 @@
 #endif
 static DiplomacyRelation diplomacy_matrix[MAX_CIVS][MAX_CIVS];
 static int diplomacy_contacts_dirty = 1;
-static int last_war_desires[MAX_CIVS];
-static char last_war_reasons[MAX_CIVS][96];
-static void set_relation_pair(int civ_a, int civ_b, DiplomacyRelation relation) {
+static void set_relation_pair_directional(int civ_a, int civ_b,
+                                          DiplomacyRelation ab, DiplomacyRelation ba) {
     if (civ_a < 0 || civ_a >= MAX_CIVS || civ_b < 0 || civ_b >= MAX_CIVS || civ_a == civ_b) return;
-    diplomacy_matrix[civ_a][civ_b] = relation;
-    diplomacy_matrix[civ_b][civ_a] = relation;
+    if (memcmp(&diplomacy_matrix[civ_a][civ_b], &ab, sizeof(ab)) == 0 &&
+        memcmp(&diplomacy_matrix[civ_b][civ_a], &ba, sizeof(ba)) == 0) return;
+    diplomacy_matrix[civ_a][civ_b] = ab;
+    diplomacy_matrix[civ_b][civ_a] = ba;
+    dirty_mark_diplomacy();
+}
+static void set_relation_pair_shared(int civ_a, int civ_b, DiplomacyRelation relation) {
+    DiplomacyRelation ab = relation, ba = relation;
+    if (civ_a < 0 || civ_a >= MAX_CIVS || civ_b < 0 || civ_b >= MAX_CIVS || civ_a == civ_b) return;
+    if (diplomacy_matrix[civ_a][civ_b].state != DIPLOMACY_NONE) {
+        ab.relation_score = diplomacy_matrix[civ_a][civ_b].relation_score;
+    }
+    if (diplomacy_matrix[civ_b][civ_a].state != DIPLOMACY_NONE) {
+        ba.relation_score = diplomacy_matrix[civ_b][civ_a].relation_score;
+    }
+    set_relation_pair_directional(civ_a, civ_b, ab, ba);
 }
 static DiplomacyRelation default_relation(DiplomacyStatus state, int score) {
     DiplomacyRelation relation;
@@ -34,36 +55,30 @@ static DiplomacyRelation default_relation(DiplomacyStatus state, int score) {
     relation.last_war_result = DIP_LAST_WAR_NONE;
     return relation;
 }
-static void apply_tension_easing(DiplomacyRelation *relation, int desire_a, int desire_b) {
-    int calm = relation->trade_fit >= 40 && relation->border_tension < 45 &&
-               relation->resource_conflict < 55 && desire_a < 45 && desire_b < 45;
-    if (!calm) { relation->easing_years = 0; return; }
-    relation->easing_years = clamp(relation->easing_years + 1, 0, 100);
-    if (relation->easing_years >= 3) {
-        relation->relation_score = clamp(relation->relation_score + 2, 0, 100);
-        relation->border_tension = clamp(relation->border_tension - 2, 0, 100);
-    }
-}
 void diplomacy_reset(void) {
     int a;
     int b;
     diplomacy_borders_reset();
-    memset(last_war_desires, 0, sizeof(last_war_desires));
-    memset(last_war_reasons, 0, sizeof(last_war_reasons));
+    war_desire_reset_all();
+    diplomacy_relation_score_reset();
+    diplomacy_stability_reset();
+    alliance_reset();
     diplomacy_contacts_dirty = 1;
     for (a = 0; a < MAX_CIVS; a++) {
         for (b = 0; b < MAX_CIVS; b++) {
             diplomacy_matrix[a][b] = default_relation(a == b ? DIPLOMACY_PEACE : DIPLOMACY_NONE,
-                                                       a == b ? 100 : 50);
+                                                       a == b ? 100 : 0);
         }
     }
 }
 void diplomacy_mark_contacts_dirty(void) {
     diplomacy_borders_mark_dirty();
     diplomacy_contacts_dirty = 1;
+    dirty_mark_diplomacy();
 }
 static int is_valid_civ(int civ_id) { return civ_id >= 0 && civ_id < civ_count && civs[civ_id].alive; }
 static int is_sovereign_actor(int civ_id) { return is_valid_civ(civ_id) && vassal_overlord(civ_id) < 0; }
+static int same_heritage(int civ_a, int civ_b) { return civs[civ_a].heritage == civs[civ_b].heritage; }
 int diplomacy_land_contact_stats(int civ_a, int civ_b, int *border_length, int *natural_barrier) {
     return (civ_a < 0 || civ_a >= MAX_CIVS || civ_b < 0 || civ_b >= MAX_CIVS) ? 0 :
            diplomacy_pair_contact_stats(civ_a, civ_b, border_length, natural_barrier);
@@ -118,6 +133,7 @@ static int compute_trade_fit(int civ_a, int civ_b) {
     fit += compute_prosperity_trade(a, b);
     fit += compute_diversity_exchange(a, b);
     fit += maritime_trade_bonus(civ_a, civ_b);
+    if (same_heritage(civ_a, civ_b)) fit += 10;
     return clamp(fit - militarism, 0, 100);
 }
 static int compute_resource_conflict(int civ_a, int civ_b) {
@@ -146,83 +162,23 @@ static int compute_border_tension(int civ_a, int civ_b, DiplomacyRelation relati
     }
     tension = relation.resource_conflict + border_pressure + militarism + blocked -
               (relation.trade_fit * 3) / 5 - barrier_relief;
+    if (same_heritage(civ_a, civ_b)) tension -= 8;
     if (relation.border_length <= 0) tension = tension * 2 / 5;
     return clamp(tension, 0, 100);
 }
-static int strength_score(int civ_id) {
-    CountrySummary summary = summarize_country(civ_id);
-    Civilization *civ = &civs[civ_id];
-    return summary.population / 800 + summary.food * 2 + summary.water * 2 + summary.money * 2 +
-           summary.minerals * 2 + civ->military * 7 + civ->production * 4 +
-           civ->logistics * 4 + civ->cohesion * 3 - civ->disorder / 2;
-}
-static int resource_need_score(int civ_id) {
-    CountrySummary summary = summarize_country(civ_id);
-    int score = 0;
-    score += resource_deficit_value(summary.food, 5) * 3;
-    score += resource_deficit_value(summary.water, 5) * 3;
-    score += resource_deficit_value(summary.minerals, 5) * 2;
-    score += resource_deficit_value(summary.wood, 5) * 2;
-    score += resource_deficit_value(summary.money, 5) * 2;
-    return clamp(score, 0, 30);
-}
-static int war_desire(int civ_a, int civ_b, DiplomacyRelation relation) {
-    int resource_need = resource_need_score(civ_a);
-    ExpansionAIDiagnostics expansion_ai =
-        expansion_ai_diagnostics(civ_a, expansion_resource_score_for_civ(civ_a));
-    int desire = civs[civ_a].aggression * 4 + relation.border_tension / 2 + resource_need;
-    int strength_delta = strength_score(civ_a) - strength_score(civ_b);
-    int frontier_suppression = 0;
-    int sea_targets = expansion_ai.shallow_sea_reachable_regions + expansion_ai.maritime_reachable_regions +
-                      expansion_ai.deep_sea_reachable_regions;
-    int open_targets = expansion_ai.nearby_unowned_regions + sea_targets;
-    if (!war_has_active_front(civ_a, civ_b)) {
-        last_war_desires[civ_a] = 0;
-        snprintf(last_war_reasons[civ_a], sizeof(last_war_reasons[civ_a]),
-                 "No active front.");
-        return 0;
-    }
-    if (strength_delta > 0) desire += clamp(strength_delta / 8, 0, 25);
-    desire -= (relation.trade_fit * 3) / 5;
-    desire -= relation.truce_years_left > 0 ? 50 : 0;
-    desire -= civs[civ_a].disorder / 2;
-    if (expansion_ai.global_unowned_percent >= 35 && open_targets > 0) {
-        desire = 0;
-        frontier_suppression = 100;
-    } else if ((open_targets > 0 || expansion_ai.global_unowned_percent >= 20) &&
-               relation.border_tension < 95 && resource_need < 28) {
-        frontier_suppression = clamp(expansion_ai.land_adjacent_unowned_regions * 18 +
-                                     expansion_ai.land_nearby_unowned_regions * 7 +
-                                     expansion_ai.shallow_sea_reachable_regions * 10 +
-                                     expansion_ai.maritime_reachable_regions * 8 +
-                                     expansion_ai.deep_sea_reachable_regions * 4 +
-                                     expansion_ai.global_unowned_percent * 2, 0, 100);
-        desire -= frontier_suppression;
-    }
-    desire = clamp(desire, 0, 100);
-    last_war_desires[civ_a] = desire;
-    if (frontier_suppression > 0) {
-        snprintf(last_war_reasons[civ_a], sizeof(last_war_reasons[civ_a]),
-                 "War suppressed by open land/sea: land %d, shallow %d, route %d, global %d%%.",
-                 expansion_ai.nearby_unowned_regions, expansion_ai.shallow_sea_reachable_regions,
-                 expansion_ai.maritime_reachable_regions,
-                 expansion_ai.global_unowned_percent);
-    } else if (resource_need >= 24) {
-        snprintf(last_war_reasons[civ_a], sizeof(last_war_reasons[civ_a]),
-                 "Severe resource shortage keeps war viable.");
-    } else if (relation.border_tension >= 82) {
-        snprintf(last_war_reasons[civ_a], sizeof(last_war_reasons[civ_a]),
-                 "Extreme border tension can override frontier expansion.");
-    } else {
-        snprintf(last_war_reasons[civ_a], sizeof(last_war_reasons[civ_a]),
-                 "War desire from aggression, border tension, and strength.");
-    }
-    return desire;
+static int war_desire_for_pair(int civ_a, int civ_b, DiplomacyRelation relation) {
+    return war_desire_calculate(civ_a, civ_b, relation).final_desire;
 }
 
 static void log_relation_transition(int civ_a, int civ_b, DiplomacyStatus old_state, DiplomacyStatus new_state) {
     if (old_state == new_state) return;
-    if (new_state == DIPLOMACY_PEACE) {
+    if (new_state == DIPLOMACY_ALLIANCE) {
+        event_log_push_structured(EVENT_TYPE_DIPLOMACY_ALLIANCE, EVENT_SEVERITY_INFO,
+                                  civ_a, civ_b, -1, -1, 0, 0, "");
+    } else if (old_state == DIPLOMACY_ALLIANCE) {
+        event_log_push_structured(EVENT_TYPE_DIPLOMACY_ALLIANCE_ENDED, EVENT_SEVERITY_WARNING,
+                                  civ_a, civ_b, -1, -1, 0, 0, "");
+    } else if (new_state == DIPLOMACY_PEACE) {
         event_log_push_structured(EVENT_TYPE_DIPLOMACY_PEACE, EVENT_SEVERITY_INFO,
                                   civ_a, civ_b, -1, -1, 0, 0, "");
     } else if (new_state == DIPLOMACY_TENSE) {
@@ -231,99 +187,116 @@ static void log_relation_transition(int civ_a, int civ_b, DiplomacyStatus old_st
     }
 }
 
-static void refresh_known_relation(int civ_a, int civ_b) {
-    DiplomacyRelation relation = diplomacy_matrix[civ_a][civ_b];
-    DiplomacyStatus old_state = relation.state;
+static int soft_transition_allowed(int civ_a, int civ_b, DiplomacyStatus current, DiplomacyStatus desired, const DiplomacyRelation *relation) {
+    if (current == desired || desired == DIPLOMACY_ALLIANCE) return 1;
+    if (current == DIPLOMACY_PEACE && desired == DIPLOMACY_TENSE && diplomacy_policy_severe_crisis(relation)) return 1;
+    return diplomacy_stability_state_years(civ_a, civ_b) >= DIPLOMACY_SOFT_GRACE_YEARS;
+}
+
+static void prepare_soft_state(int civ_a, int civ_b, DiplomacyRelation *relation, DiplomacyStatus desired) {
+    int allow;
+    if (!relation) return;
+    allow = soft_transition_allowed(civ_a, civ_b, relation->state, desired, relation);
+    relation->state = diplomacy_stability_step_pair(civ_a, civ_b, relation->state, desired, allow);
+    if (relation->state == desired && desired != DIPLOMACY_TENSE && relation->last_war_result == DIP_LAST_WAR_NONE) relation->easing_years = 0;
+}
+
+void diplomacy_refresh_known_relation_for_year(int civ_a, int civ_b) {
+    DiplomacyRelation ab = diplomacy_matrix[civ_a][civ_b];
+    DiplomacyRelation ba = diplomacy_matrix[civ_b][civ_a];
+    DiplomacyRelation relation = ab;
+    DiplomacyStatus old_state = ab.state;
     DiplomacyContactKind contact_kind;
-    int relation_delta;
+    int alliance_contact;
+    int score_ab, score_ba;
     if (relation.state == DIPLOMACY_NONE) return;
     if (relation.state != DIPLOMACY_VASSAL && (!is_sovereign_actor(civ_a) || !is_sovereign_actor(civ_b))) {
-        set_relation_pair(civ_a, civ_b, default_relation(DIPLOMACY_NONE, 50));
+        if (relation.state == DIPLOMACY_ALLIANCE) log_relation_transition(civ_a, civ_b, relation.state, DIPLOMACY_NONE);
+        set_relation_pair_shared(civ_a, civ_b, default_relation(DIPLOMACY_NONE, 0));
+        diplomacy_relation_score_reset_pair(civ_a, civ_b);
+        diplomacy_stability_reset_pair(civ_a, civ_b);
         return;
     }
     contact_kind = diplomacy_direct_contact_kind(civ_a, civ_b);
+    alliance_contact = alliance_diplomatic_contact_between(civ_a, civ_b);
     relation.contact_kind = contact_kind;
     if (contact_kind == DIP_CONTACT_LAND_BORDER) {
         diplomacy_pair_contact_stats(civ_a, civ_b, &relation.border_length, &relation.natural_barrier);
     }
     else { relation.border_length = 0; relation.natural_barrier = 0; }
-    if (contact_kind == DIP_CONTACT_NONE && relation.state != DIPLOMACY_WAR &&
+    if (contact_kind == DIP_CONTACT_NONE && !alliance_contact &&
+        relation.state != DIPLOMACY_WAR &&
         relation.state != DIPLOMACY_TRUCE &&
-        relation.state != DIPLOMACY_VASSAL) {
-        relation = default_relation(DIPLOMACY_NONE, 50);
-        set_relation_pair(civ_a, civ_b, relation);
+        relation.state != DIPLOMACY_VASSAL &&
+        relation.state != DIPLOMACY_ALLIANCE) {
+        if (relation.state == DIPLOMACY_ALLIANCE) log_relation_transition(civ_a, civ_b, relation.state, DIPLOMACY_NONE);
+        relation = default_relation(DIPLOMACY_NONE, 0);
+        set_relation_pair_shared(civ_a, civ_b, relation);
+        diplomacy_relation_score_reset_pair(civ_a, civ_b);
+        diplomacy_stability_reset_pair(civ_a, civ_b);
         return;
     }
     relation.years_distant_known = 0;
     relation.trade_fit = compute_trade_fit(civ_a, civ_b);
     relation.resource_conflict = compute_resource_conflict(civ_a, civ_b);
     relation.border_tension = compute_border_tension(civ_a, civ_b, relation);
-    relation_delta = relation.trade_fit / 16 - relation.border_tension / 18 -
-                     relation.resource_conflict / 28 -
-                     (civs[civ_a].aggression + civs[civ_b].aggression) / 7;
-    if (relation.trade_fit >= 35 && relation.border_tension < 45) relation_delta++;
-    if (relation.border_tension >= 60) relation_delta--;
-    relation.relation_score = clamp(relation.relation_score + relation_delta, 0, 100);
     relation.years_known++;
+    ab = relation; ba = relation;
+    ab.relation_score = diplomacy_matrix[civ_a][civ_b].relation_score;
+    ba.relation_score = diplomacy_matrix[civ_b][civ_a].relation_score;
+    score_ab = diplomacy_relation_score_apply_year(civ_a, civ_b, ab);
+    score_ba = diplomacy_relation_score_apply_year(civ_b, civ_a, ba);
+    relation.relation_score = score_ab;
     if (relation.state == DIPLOMACY_TRUCE) {
         relation.truce_years_left = clamp(relation.truce_years_left - 1, 0, 100);
         if (relation.truce_years_left == 0) {
-            if (contact_kind == DIP_CONTACT_NONE) relation = default_relation(DIPLOMACY_NONE, 50);
+            if (contact_kind == DIP_CONTACT_NONE) relation = default_relation(DIPLOMACY_NONE, 0);
             else {
-                relation.state = relation.border_tension >= 55 ? DIPLOMACY_TENSE : DIPLOMACY_PEACE;
+                relation.state = DIPLOMACY_TENSE;
                 relation.truce_initial_years = 0;
             }
+            diplomacy_stability_force_pair(civ_a, civ_b, relation.state);
         }
     }
 #if DIPLOMACY_ENABLE_ADVANCED_STATES
     else if (relation.state == DIPLOMACY_VASSAL) {
         relation.vassal_years++;
-        if (relation.overlord >= 0 && relation.overlord < civ_count &&
-            civs[relation.overlord].alive && civs[relation.overlord].tech_stage >= 10 &&
-            relation.vassal_years >= 45) {
-            int i;
-            int overlord = relation.overlord;
-            int vassal = relation.vassal;
-            for (i = 0; i < region_count; i++) {
-                if (natural_regions[i].owner_civ == vassal) regions_claim_for_civ(i, overlord, -1, 0);
-            }
-            event_log_push_structured(EVENT_TYPE_VASSAL_ANNEXED, EVENT_SEVERITY_DANGER,
-                                      vassal, overlord, -1, -1, relation.vassal_years, 0, "");
-            civs[vassal].alive = 0;
-            relation.state = DIPLOMACY_PEACE;
-        }
+        vassal_try_auto_annex(&relation);
         relation.border_tension = clamp(relation.border_tension - 4, 0, 100);
-        relation.relation_score = clamp(relation.relation_score + relation.trade_fit / 25 -
-                                        relation.resource_conflict / 30, 0, 100);
+        diplomacy_stability_force_pair(civ_a, civ_b, DIPLOMACY_VASSAL);
     } else if (relation.state == DIPLOMACY_ALLIANCE) {
-        relation.relation_score = clamp(relation.relation_score + relation.trade_fit / 25 -
-                                        relation.border_tension / 18, 0, 100);
-        if (relation.border_tension > 55 || relation.resource_conflict > 72) relation.state = DIPLOMACY_PEACE;
+        prepare_soft_state(civ_a, civ_b, &relation, DIPLOMACY_ALLIANCE);
+        diplomacy_policy_update_post_war_memory(&relation, diplomacy_policy_calm_post_war_relation(&relation));
     }
 #endif
     else if (relation.state == DIPLOMACY_PEACE) {
-        relation.easing_years = 0;
-        if (relation.border_tension >= 55 || relation.relation_score < 35) relation.state = DIPLOMACY_TENSE;
-#if DIPLOMACY_ENABLE_ADVANCED_STATES
-        else if (relation.relation_score >= 78 && relation.trade_fit >= 60 && relation.border_tension <= 25) {
-            relation.state = DIPLOMACY_ALLIANCE;
+        if (diplomacy_policy_peace_tense_requested(&relation, score_ab, score_ba)) {
+            prepare_soft_state(civ_a, civ_b, &relation, DIPLOMACY_TENSE);
         }
-#endif
+        else {
+            prepare_soft_state(civ_a, civ_b, &relation, DIPLOMACY_PEACE);
+            diplomacy_policy_update_post_war_memory(&relation, diplomacy_policy_calm_post_war_relation(&relation));
+        }
     } else if (relation.state == DIPLOMACY_TENSE) {
-        int desire_a = war_desire(civ_a, civ_b, relation);
-        int desire_b = war_desire(civ_b, civ_a, relation);
-        if (desire_a >= 70 || desire_b >= 70) {
+        int desire_a, desire_b;
+        ab = relation; ba = relation; ab.relation_score = score_ab; ba.relation_score = score_ba;
+        desire_a = war_desire_for_pair(civ_a, civ_b, ab);
+        desire_b = war_desire_for_pair(civ_b, civ_a, ba);
+        if ((score_ab <= -75 && desire_a >= 70) || (score_ba <= -75 && desire_b >= 70)) {
             int started = desire_a >= desire_b ? war_start(civ_a, civ_b) : war_start(civ_b, civ_a);
             if (started) relation = diplomacy_matrix[civ_a][civ_b];
-        } else if (relation.border_tension < 35 && relation.relation_score > 45) {
-            relation.state = DIPLOMACY_PEACE;
-            relation.easing_years = 0;
+        } else if (diplomacy_policy_tense_recovery_requested(&relation, score_ab, score_ba)) {
+            prepare_soft_state(civ_a, civ_b, &relation, DIPLOMACY_PEACE);
+            diplomacy_policy_update_post_war_memory(&relation, diplomacy_policy_calm_post_war_relation(&relation));
         } else {
-            apply_tension_easing(&relation, desire_a, desire_b);
+            prepare_soft_state(civ_a, civ_b, &relation, DIPLOMACY_TENSE);
+            diplomacy_policy_apply_tension_easing(&relation, desire_a, desire_b);
         }
     }
     log_relation_transition(civ_a, civ_b, old_state, relation.state);
-    set_relation_pair(civ_a, civ_b, relation);
+    ab = relation; ba = relation;
+    ab.relation_score = score_ab; ba.relation_score = score_ba;
+    set_relation_pair_directional(civ_a, civ_b, ab, ba);
 }
 void diplomacy_update_contacts(void) {
     int a;
@@ -337,14 +310,18 @@ void diplomacy_update_contacts(void) {
             int border = 0;
             int barrier = 0;
             DiplomacyContactKind contact_kind;
+            int alliance_contact;
             if (!is_sovereign_actor(a) || !is_sovereign_actor(b)) continue;
             contact_kind = diplomacy_direct_contact_kind(a, b);
-            if (contact_kind == DIP_CONTACT_NONE) continue;
+            alliance_contact = alliance_diplomatic_contact_between(a, b);
+            if (contact_kind == DIP_CONTACT_NONE && !alliance_contact) continue;
             relation = diplomacy_matrix[a][b];
             if (relation.state == DIPLOMACY_NONE) {
-                relation = default_relation(DIPLOMACY_PEACE, 50);
-                event_log_push_structured(EVENT_TYPE_DIPLOMACY_PEACE, EVENT_SEVERITY_INFO,
-                                          a, b, -1, -1, 0, 0, "");
+                relation = default_relation(DIPLOMACY_PEACE, same_heritage(a, b) ? 15 : 0);
+                diplomacy_stability_force_pair(a, b, DIPLOMACY_PEACE);
+                if (contact_kind != DIP_CONTACT_NONE)
+                    event_log_push_structured(EVENT_TYPE_DIPLOMACY_PEACE, EVENT_SEVERITY_INFO,
+                                              a, b, -1, -1, 0, 0, "");
             }
             relation.contact_kind = contact_kind;
             relation.years_distant_known = 0;
@@ -353,22 +330,10 @@ void diplomacy_update_contacts(void) {
                 relation.border_length = border;
                 relation.natural_barrier = barrier;
             } else { relation.border_length = 0; relation.natural_barrier = 0; }
-            set_relation_pair(a, b, relation);
+            set_relation_pair_shared(a, b, relation);
         }
     }
     diplomacy_contacts_dirty = 0;
-}
-void diplomacy_update_year(void) {
-    int a;
-    int b;
-    diplomacy_update_contacts();
-    for (a = 0; a < civ_count; a++) {
-        if (!is_valid_civ(a)) continue;
-        for (b = a + 1; b < civ_count; b++) {
-            if (!is_valid_civ(b)) continue;
-            refresh_known_relation(a, b);
-        }
-    }
 }
 DiplomacyStatus diplomacy_status(int civ_a, int civ_b) {
     if (civ_a < 0 || civ_a >= MAX_CIVS || civ_b < 0 || civ_b >= MAX_CIVS) return DIPLOMACY_NONE;
@@ -376,88 +341,104 @@ DiplomacyStatus diplomacy_status(int civ_a, int civ_b) {
     return diplomacy_matrix[civ_a][civ_b].state;
 }
 DiplomacyRelation diplomacy_relation(int civ_a, int civ_b) {
-    if (civ_a < 0 || civ_a >= MAX_CIVS || civ_b < 0 || civ_b >= MAX_CIVS) {
-        return default_relation(DIPLOMACY_NONE, 50);
-    }
-    if (civ_a >= civ_count || civ_b >= civ_count || !civs[civ_a].alive || !civs[civ_b].alive) {
-        return default_relation(DIPLOMACY_NONE, 50);
-    }
+    if (civ_a < 0 || civ_a >= MAX_CIVS || civ_b < 0 || civ_b >= MAX_CIVS)
+        return default_relation(DIPLOMACY_NONE, 0);
+    if (civ_a >= civ_count || civ_b >= civ_count || !civs[civ_a].alive || !civs[civ_b].alive)
+        return default_relation(DIPLOMACY_NONE, 0);
     return diplomacy_matrix[civ_a][civ_b];
 }
-void diplomacy_record_war_result(int winner, int loser) {
-    DiplomacyRelation relation;
+void diplomacy_record_war_result_kind(int winner, int loser, DiplomacyLastWarResult result) {
+    DiplomacyRelation win_rel, lose_rel;
+    int winner_score = -25, loser_score = -65;
     if (winner < 0 || winner >= MAX_CIVS || loser < 0 || loser >= MAX_CIVS || winner == loser) return;
-    relation = diplomacy_matrix[winner][loser];
-    if (relation.state == DIPLOMACY_NONE) relation = default_relation(DIPLOMACY_PEACE, 50);
-    relation.last_war_winner = winner;
-    relation.last_war_loser = loser;
-    relation.last_war_result = DIP_LAST_WAR_DECISIVE;
-    set_relation_pair(winner, loser, relation);
+    if (!diplomacy_policy_last_war_result_has_winner(result)) result = DIP_LAST_WAR_MILITARY;
+    if (result == DIP_LAST_WAR_SURRENDER || result == DIP_LAST_WAR_DECISIVE) { winner_score = -35; loser_score = -80; }
+    win_rel = diplomacy_matrix[winner][loser];
+    lose_rel = diplomacy_matrix[loser][winner];
+    if (win_rel.state == DIPLOMACY_NONE) win_rel = default_relation(DIPLOMACY_PEACE, winner_score);
+    if (lose_rel.state == DIPLOMACY_NONE) lose_rel = default_relation(DIPLOMACY_PEACE, loser_score);
+    win_rel.last_war_winner = lose_rel.last_war_winner = winner;
+    win_rel.last_war_loser = lose_rel.last_war_loser = loser;
+    win_rel.last_war_result = lose_rel.last_war_result = result; win_rel.easing_years = lose_rel.easing_years = 0;
+    win_rel.relation_score = winner_score; lose_rel.relation_score = loser_score;
+    set_relation_pair_directional(winner, loser, win_rel, lose_rel);
+    diplomacy_relation_score_reset_pair(winner, loser);
+}
+void diplomacy_record_war_result(int winner, int loser) {
+    diplomacy_record_war_result_kind(winner, loser, DIP_LAST_WAR_MILITARY);
+}
+void diplomacy_record_war_no_winner(int civ_a, int civ_b, DiplomacyLastWarResult result) {
+    DiplomacyRelation ab, ba;
+    if (civ_a < 0 || civ_a >= MAX_CIVS || civ_b < 0 || civ_b >= MAX_CIVS || civ_a == civ_b) return;
+    if (diplomacy_policy_last_war_result_has_winner(result) || result == DIP_LAST_WAR_NONE) result = DIP_LAST_WAR_NEGOTIATED_TRUCE;
+    ab = diplomacy_matrix[civ_a][civ_b];
+    ba = diplomacy_matrix[civ_b][civ_a];
+    if (ab.state == DIPLOMACY_NONE) ab = default_relation(DIPLOMACY_PEACE, -20);
+    if (ba.state == DIPLOMACY_NONE) ba = default_relation(DIPLOMACY_PEACE, -30);
+    ab.last_war_winner = ba.last_war_winner = result == DIP_LAST_WAR_OFFENSIVE_HALTED ? civ_a : -1;
+    ab.last_war_loser = ba.last_war_loser = result == DIP_LAST_WAR_OFFENSIVE_HALTED ? civ_b : -1;
+    ab.last_war_result = ba.last_war_result = result; ab.easing_years = ba.easing_years = 0;
+    ab.relation_score = -20; ba.relation_score = -30;
+    set_relation_pair_directional(civ_a, civ_b, ab, ba);
+    diplomacy_relation_score_reset_pair(civ_a, civ_b);
 }
 void diplomacy_record_war_interrupted(int civ_a, int civ_b) {
-    DiplomacyRelation relation;
-    if (civ_a < 0 || civ_a >= MAX_CIVS || civ_b < 0 || civ_b >= MAX_CIVS || civ_a == civ_b) return;
-    relation = diplomacy_matrix[civ_a][civ_b];
-    if (relation.state == DIPLOMACY_NONE) relation = default_relation(DIPLOMACY_PEACE, 50);
-    relation.last_war_winner = -1;
-    relation.last_war_loser = -1;
-    relation.last_war_result = DIP_LAST_WAR_INTERRUPTED;
-    set_relation_pair(civ_a, civ_b, relation);
+    diplomacy_record_war_no_winner(civ_a, civ_b, DIP_LAST_WAR_FRONT_SEVERED);
 }
-int diplomacy_last_war_desire(int civ_id) { return (civ_id < 0 || civ_id >= MAX_CIVS) ? 0 : last_war_desires[civ_id]; }
+int diplomacy_last_war_desire(int civ_id) { return war_desire_last_final(civ_id); }
 const char *diplomacy_last_war_reason(int civ_id) {
-    if (civ_id < 0 || civ_id >= MAX_CIVS || !last_war_reasons[civ_id][0]) {
-        return "No war decision yet.";
-    }
-    return last_war_reasons[civ_id];
+    return war_desire_last_reason(civ_id);
 }
 void diplomacy_clear_civ(int civ_id) {
     int i;
     if (civ_id < 0 || civ_id >= MAX_CIVS) return;
     for (i = 0; i < MAX_CIVS; i++) {
-        DiplomacyRelation relation =
-            default_relation(civ_id == i ? DIPLOMACY_PEACE : DIPLOMACY_NONE, civ_id == i ? 100 : 50);
-        diplomacy_matrix[civ_id][i] = relation;
-        diplomacy_matrix[i][civ_id] = relation;
+        DiplomacyRelation r = default_relation(civ_id == i ? DIPLOMACY_PEACE : DIPLOMACY_NONE, civ_id == i ? 100 : 0);
+        diplomacy_matrix[civ_id][i] = r; diplomacy_matrix[i][civ_id] = r;
     }
+    diplomacy_relation_score_clear_civ(civ_id);
+    diplomacy_stability_clear_civ(civ_id);
     diplomacy_borders_clear_civ(civ_id);
-    last_war_desires[civ_id] = 0;
-    last_war_reasons[civ_id][0] = '\0';
+    war_desire_clear_civ(civ_id);
     diplomacy_mark_contacts_dirty();
 }
 void diplomacy_force_war(int civ_a, int civ_b) {
-    DiplomacyRelation relation;
+    DiplomacyRelation ab, ba;
     if (civ_a < 0 || civ_a >= MAX_CIVS || civ_b < 0 || civ_b >= MAX_CIVS || civ_a == civ_b) return;
     if (!is_sovereign_actor(civ_a) || !is_sovereign_actor(civ_b)) return;
     if (!war_has_active_front(civ_a, civ_b)) return;
-    relation = diplomacy_matrix[civ_a][civ_b];
-    if (relation.state == DIPLOMACY_NONE) relation = default_relation(DIPLOMACY_PEACE, 50);
-    relation.state = DIPLOMACY_WAR;
-    relation.truce_years_left = 0;
-    relation.truce_initial_years = 0;
-    relation.border_tension = clamp(relation.border_tension + 25, 0, 100);
-    relation.easing_years = 0;
-    relation.vassal_years = 0;
-    relation.overlord = -1;
-    relation.vassal = -1;
-    set_relation_pair(civ_a, civ_b, relation);
+    ab = diplomacy_matrix[civ_a][civ_b];
+    ba = diplomacy_matrix[civ_b][civ_a];
+    if (ab.state == DIPLOMACY_NONE) ab = default_relation(DIPLOMACY_PEACE, -75);
+    if (ba.state == DIPLOMACY_NONE) ba = default_relation(DIPLOMACY_PEACE, -75);
+    ab.state = ba.state = DIPLOMACY_WAR;
+    ab.truce_years_left = ba.truce_years_left = 0; ab.truce_initial_years = ba.truce_initial_years = 0;
+    ab.border_tension = ba.border_tension = clamp(ab.border_tension + 25, 0, 100);
+    ab.easing_years = ba.easing_years = 0; ab.vassal_years = ba.vassal_years = 0;
+    ab.overlord = ba.overlord = -1; ab.vassal = ba.vassal = -1;
+    set_relation_pair_directional(civ_a, civ_b, ab, ba);
+    diplomacy_stability_force_pair(civ_a, civ_b, DIPLOMACY_WAR);
 }
 void diplomacy_start_truce(int civ_a, int civ_b, int years, int relation_score) {
-    DiplomacyRelation relation;
+    DiplomacyRelation ab, ba;
+    int fallback = diplomacy_relation_score_from_legacy(relation_score);
     if (civ_a < 0 || civ_a >= MAX_CIVS || civ_b < 0 || civ_b >= MAX_CIVS || civ_a == civ_b) return;
-    relation = diplomacy_matrix[civ_a][civ_b];
-    if (relation.state == DIPLOMACY_NONE) relation = default_relation(DIPLOMACY_TRUCE, relation_score);
-    relation.state = DIPLOMACY_TRUCE;
-    relation.contact_kind = diplomacy_direct_contact_kind(civ_a, civ_b);
-    relation.truce_years_left = clamp(years, 0, 100);
-    relation.truce_initial_years = clamp(years, 0, 100);
-    relation.relation_score = clamp(relation_score, 0, 100);
-    relation.border_tension = clamp(relation.border_tension / 2, 0, 100);
-    relation.easing_years = 0;
-    relation.vassal_years = 0;
-    relation.overlord = -1;
-    relation.vassal = -1;
-    set_relation_pair(civ_a, civ_b, relation);
+    ab = diplomacy_matrix[civ_a][civ_b];
+    ba = diplomacy_matrix[civ_b][civ_a];
+    if (ab.state == DIPLOMACY_NONE) ab = default_relation(DIPLOMACY_TRUCE, fallback);
+    if (ba.state == DIPLOMACY_NONE) ba = default_relation(DIPLOMACY_TRUCE, fallback);
+    ab.state = ba.state = DIPLOMACY_TRUCE;
+    ab.contact_kind = ba.contact_kind = diplomacy_direct_contact_kind(civ_a, civ_b);
+    ab.truce_years_left = ba.truce_years_left = clamp(years, 0, 100);
+    ab.truce_initial_years = ba.truce_initial_years = clamp(years, 0, 100);
+    if (ab.last_war_result == DIP_LAST_WAR_NONE) ab.relation_score = fallback;
+    if (ba.last_war_result == DIP_LAST_WAR_NONE) ba.relation_score = fallback;
+    ab.border_tension = ba.border_tension = clamp(ab.border_tension / 2, 0, 100);
+    ab.easing_years = ba.easing_years = 0; ab.vassal_years = ba.vassal_years = 0;
+    ab.overlord = ba.overlord = -1; ab.vassal = ba.vassal = -1;
+    set_relation_pair_directional(civ_a, civ_b, ab, ba);
+    diplomacy_stability_force_pair(civ_a, civ_b, DIPLOMACY_TRUCE);
+    diplomacy_relation_score_reset_pair(civ_a, civ_b);
     if (years > 0) {
         event_log_push_structured(EVENT_TYPE_TRUCE_SIGNED, EVENT_SEVERITY_INFO,
                                   civ_a, civ_b, -1, -1, years, 0, "");
@@ -466,20 +447,44 @@ void diplomacy_start_truce(int civ_a, int civ_b, int years, int relation_score) 
 void diplomacy_start_vassal(int overlord, int vassal, int relation_score) {
 #if DIPLOMACY_ENABLE_ADVANCED_STATES
     DiplomacyRelation relation;
+    int score = diplomacy_relation_score_from_legacy(relation_score);
     if (overlord < 0 || overlord >= MAX_CIVS || vassal < 0 || vassal >= MAX_CIVS || overlord == vassal) return;
     relation = diplomacy_matrix[overlord][vassal];
-    if (relation.state == DIPLOMACY_NONE) relation = default_relation(DIPLOMACY_VASSAL, relation_score);
-    relation.state = DIPLOMACY_VASSAL;
-    relation.truce_years_left = 0;
-    relation.truce_initial_years = 0;
-    relation.relation_score = clamp(relation_score, 0, 100);
+    if (relation.state == DIPLOMACY_NONE) relation = default_relation(DIPLOMACY_VASSAL, score);
+    relation.state = DIPLOMACY_VASSAL; relation.truce_years_left = 0; relation.truce_initial_years = 0;
+    relation.relation_score = score;
     relation.border_tension = clamp(relation.border_tension / 3, 0, 100);
-    relation.easing_years = 0;
-    relation.vassal_years = 0;
-    relation.overlord = overlord;
-    relation.vassal = vassal;
-    set_relation_pair(overlord, vassal, relation);
+    relation.easing_years = 0; relation.vassal_years = 0; relation.overlord = overlord; relation.vassal = vassal;
+    set_relation_pair_shared(overlord, vassal, relation);
+    diplomacy_stability_force_pair(overlord, vassal, DIPLOMACY_VASSAL);
+    diplomacy_relation_score_reset_pair(overlord, vassal);
 #else
     diplomacy_start_truce(overlord, vassal, 10, relation_score);
 #endif
+}
+void diplomacy_restore_relation(int civ_a, int civ_b, DiplomacyRelation relation) {
+    if (civ_a < 0 || civ_b < 0 || civ_a >= MAX_CIVS || civ_b >= MAX_CIVS) return;
+    diplomacy_matrix[civ_a][civ_b] = relation;
+    if (civ_a != civ_b) diplomacy_stability_force_pair(civ_a, civ_b, relation.state);
+}
+void diplomacy_sanitize_loaded(void) {
+    int a, b;
+    for (a = 0; a < MAX_CIVS; a++) for (b = 0; b < MAX_CIVS; b++) {
+        DiplomacyRelation *r = &diplomacy_matrix[a][b];
+        if (a == b || a >= civ_count || b >= civ_count || !civs[a].alive || !civs[b].alive)
+            *r = default_relation(a == b ? DIPLOMACY_PEACE : DIPLOMACY_NONE, a == b ? 100 : 0);
+        else if (!diplomacy_policy_last_war_result_valid(r->last_war_result)) {
+            r->last_war_result = DIP_LAST_WAR_NONE; r->last_war_winner = -1; r->last_war_loser = -1;
+        } else if (!diplomacy_policy_last_war_result_has_winner(r->last_war_result) &&
+                   !(r->last_war_result == DIP_LAST_WAR_OFFENSIVE_HALTED &&
+                     r->last_war_winner >= 0 && r->last_war_winner < civ_count &&
+                     r->last_war_loser >= 0 && r->last_war_loser < civ_count &&
+                     r->last_war_winner != r->last_war_loser)) {
+            r->last_war_winner = -1; r->last_war_loser = -1;
+        }
+        r->relation_score = clamp(r->relation_score, -100, 100);
+    }
+    diplomacy_relation_score_reset();
+    diplomacy_stability_reset();
+    diplomacy_mark_contacts_dirty();
 }

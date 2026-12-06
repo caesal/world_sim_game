@@ -3,10 +3,14 @@
 #include "render/panel_country.h"
 #include "render/panel_country_diplomacy_cards.h"
 #include "render/panel_country_diplomacy_hits.h"
+#include "render/panel_country_diplomacy_tooltip.h"
+#include "render/panel_country_diplomacy_war_history.h"
 #include "render/snapshot_ui.h"
 #include "render/ui_format.h"
 #include "render_panel_internal.h"
 #include "sim/diplomacy.h"
+#include "ui/ui_clay_primitives.h"
+#include "ui/ui_clay_widgets.h"
 #include "ui/ui_types.h"
 #include "ui/ui_widgets.h"
 
@@ -14,17 +18,20 @@
 
 #define DIPLOMACY_VIEW_TAB_H 28
 #define DIPLOMACY_VIEW_TAB_GAP 6
+#define DIPLOMACY_STICKY_H (31 + DIPLOMACY_VIEW_TAB_H + 8)
 typedef DiplomacyView DiplomacyDisplayGroup;
-#define DIP_DISPLAY_PEACE_TENSE DIPLOMACY_VIEW_PEACE_TENSE
-#define DIP_DISPLAY_WAR_TRUCE DIPLOMACY_VIEW_WAR_TRUCE
-#define DIP_DISPLAY_VASSAL DIPLOMACY_VIEW_TRIBUTE_VASSAL
-#define DIP_DISPLAY_OTHER DIPLOMACY_VIEW_OTHER
+#define DIP_DISPLAY_ALLIANCE DIPLOMACY_VIEW_ALLIANCE
+#define DIP_DISPLAY_PEACE DIPLOMACY_VIEW_PEACE
+#define DIP_DISPLAY_TENSE DIPLOMACY_VIEW_TENSE
+#define DIP_DISPLAY_WAR DIPLOMACY_VIEW_WAR
+#define DIP_DISPLAY_VASSAL DIPLOMACY_VIEW_VASSAL
 
 typedef struct {
     int id;
     int primary;
     int secondary;
-    int tertiary;
+    int population_sort;
+    int id_sort;
 } DiplomacyEntry;
 
 static const RenderSnapshot *dip_snapshot(void) {
@@ -117,49 +124,39 @@ static SnapshotWar dip_war(int a, int b) {
 }
 
 static const char *display_group_label(int selected_is_vassal, DiplomacyDisplayGroup group) {
-    if (selected_is_vassal) {
-        return group == DIP_DISPLAY_VASSAL ? tr("Tribute & Vassal", "朝贡 & 附庸") :
-                                             tr("Other", "其他");
-    }
+    (void)selected_is_vassal;
     switch (group) {
-        case DIP_DISPLAY_PEACE_TENSE: return tr("Peace & Tense", "和平 & 紧张");
-        case DIP_DISPLAY_WAR_TRUCE: return tr("War & Truce", "战争 & 停战");
-        case DIP_DISPLAY_VASSAL: return tr("Tribute & Vassal", "朝贡 & 附庸");
-        default: return tr("Other", "其他");
+        case DIP_DISPLAY_ALLIANCE: return tr("Alliance", "同盟");
+        case DIP_DISPLAY_TENSE: return tr("Tense", "紧张");
+        case DIP_DISPLAY_WAR: return tr("War", "战争");
+        case DIP_DISPLAY_VASSAL: return tr("Vassal", "附庸");
+        default: return tr("Peace", "和平");
     }
 }
 
 static DiplomacyDisplayGroup display_group_for_pair(int civ_id, int other_id) {
     SnapshotDiplomacyRelation relation = dip_relation(civ_id, other_id);
-    if (dip_overlord(civ_id) >= 0) return other_id == dip_overlord(civ_id) ? DIP_DISPLAY_VASSAL : DIP_DISPLAY_OTHER;
     if (dip_is_direct_vassal(civ_id, other_id) || dip_is_direct_vassal(other_id, civ_id)) return DIP_DISPLAY_VASSAL;
-    if (relation.state == DIPLOMACY_WAR || relation.state == DIPLOMACY_TRUCE) return DIP_DISPLAY_WAR_TRUCE;
-    if (relation.state == DIPLOMACY_PEACE || relation.state == DIPLOMACY_TENSE || relation.state == DIPLOMACY_ALLIANCE) {
-        return DIP_DISPLAY_PEACE_TENSE;
-    }
-    return DIP_DISPLAY_OTHER;
+    if (relation.state == DIPLOMACY_WAR) return DIP_DISPLAY_WAR;
+    if (relation.state == DIPLOMACY_TRUCE || relation.state == DIPLOMACY_TENSE) return DIP_DISPLAY_TENSE;
+    if (relation.state == DIPLOMACY_ALLIANCE) return DIP_DISPLAY_ALLIANCE;
+    return DIP_DISPLAY_PEACE;
 }
 
 static DiplomacyView normalize_diplomacy_view(int civ_id) {
     int selected_is_vassal = dip_overlord(civ_id) >= 0;
     DiplomacyView view = (DiplomacyView)country_diplomacy_view;
-    if (selected_is_vassal) {
-        if (view != DIPLOMACY_VIEW_TRIBUTE_VASSAL) view = DIPLOMACY_VIEW_OTHER;
-    } else if (view == DIPLOMACY_VIEW_OTHER ||
-               view < DIPLOMACY_VIEW_PEACE_TENSE || view > DIPLOMACY_VIEW_TRIBUTE_VASSAL) {
-        view = DIPLOMACY_VIEW_PEACE_TENSE;
-    }
+    if (selected_is_vassal) view = DIPLOMACY_VIEW_VASSAL;
+    else if (view < DIPLOMACY_VIEW_ALLIANCE || view >= DIPLOMACY_VIEW_COUNT) view = DIPLOMACY_VIEW_PEACE;
     country_diplomacy_view = view;
     return view;
 }
 
-static int diplomacy_view_count(int selected_is_vassal) { return selected_is_vassal ? 2 : 3; }
+static int diplomacy_view_count(int selected_is_vassal) { return selected_is_vassal ? 1 : DIPLOMACY_VIEW_COUNT; }
 
 static DiplomacyView diplomacy_view_at(int selected_is_vassal, int index) {
-    if (selected_is_vassal) return index == 0 ? DIPLOMACY_VIEW_TRIBUTE_VASSAL : DIPLOMACY_VIEW_OTHER;
-    if (index == 1) return DIPLOMACY_VIEW_WAR_TRUCE;
-    if (index == 2) return DIPLOMACY_VIEW_TRIBUTE_VASSAL;
-    return DIPLOMACY_VIEW_PEACE_TENSE;
+    if (selected_is_vassal) return DIPLOMACY_VIEW_VASSAL;
+    return (index >= 0 && index < DIPLOMACY_VIEW_COUNT) ? (DiplomacyView)index : DIPLOMACY_VIEW_PEACE;
 }
 
 static int sovereign_id(int civ_id) {
@@ -233,19 +230,33 @@ static void sort_ids_by_army_desc(int *ids, int count) {
 
 static void draw_vassal_subrow(HDC hdc, UiCursor *cursor, int selected_id, int vassal_id, int overlord_id) {
     const SnapshotCiv *vassal = dip_civ(vassal_id);
-    RECT row = ui_take_rect(cursor, 46);
-    RECT swatch = {row.left + 22, row.top + 6, row.left + 34, row.top + 18};
-    RECT name_rect = {row.left + 40, row.top, row.right - 92, row.top + 22};
-    RECT tag_rect = {row.right - 86, row.top, row.right, row.top + 22};
-    RECT note_rect = {row.left + 40, row.top + 22, row.right, row.bottom};
+    RECT outer;
+    RECT row;
+    RECT swatch;
+    RECT name_rect;
+    RECT tag_rect;
+    RECT note_rect;
     char title[160], note[192];
     int own_vassal = dip_is_direct_vassal(selected_id, vassal_id);
-    fill_rect(hdc, row, RGB(34, 40, 43));
+    COLORREF accent = own_vassal ? RGB(154, 105, 178) : RGB(104, 112, 120);
+    if (cursor->y >= 4) cursor->y -= 4;
+    outer = ui_take_rect(cursor, 40);
+    row = (RECT){outer.left + 18, outer.top, outer.right - 4, outer.bottom};
+    swatch = (RECT){row.left + 18, row.top + 7, row.left + 30, row.top + 19};
+    name_rect = (RECT){row.left + 36, row.top, row.right - 112, row.top + 20};
+    tag_rect = (RECT){row.right - 106, row.top + 2, row.right - 4, row.top + 22};
+    note_rect = (RECT){row.left + 36, row.top + 20, row.right - 4, row.bottom};
+    fill_rect(hdc, (RECT){outer.left + 8, outer.top - 4, outer.left + 10, outer.top + 18}, accent);
+    fill_rect(hdc, (RECT){outer.left + 8, outer.top + 17, row.left, outer.top + 19}, accent);
+    fill_rect(hdc, row, RGB(35, 41, 43));
+    fill_rect(hdc, (RECT){row.left, row.top, row.right, row.top + 1}, RGB(66, 73, 75));
+    fill_rect(hdc, (RECT){row.left, row.bottom - 1, row.right, row.bottom}, RGB(24, 29, 31));
+    fill_rect(hdc, (RECT){row.left, row.top, row.left + 3, row.bottom}, accent);
     country_diplomacy_hit_add(row, vassal_id);
     fill_rect(hdc, swatch, vassal ? vassal->color : RGB(96, 100, 104));
     snprintf(title, sizeof(title), "sub %c %.80s", vassal ? vassal->symbol : '?', snapshot_ui_civ_name(vassal_id));
     draw_text_rect(hdc, name_rect, title, ui_theme_color(UI_COLOR_TEXT), DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-    fill_rect(hdc, tag_rect, own_vassal ? RGB(154, 105, 178) : RGB(104, 112, 120));
+    fill_rect(hdc, tag_rect, accent);
     draw_center_text(hdc, tag_rect, own_vassal ? tr("Vassal", "附庸") : tr("No autonomy", "无自主权"),
                      RGB(246, 248, 250));
     if (own_vassal) {
@@ -259,7 +270,7 @@ static void draw_vassal_subrow(HDC hdc, UiCursor *cursor, int selected_id, int v
     }
     draw_text_rect(hdc, note_rect, note, ui_theme_color(UI_COLOR_TEXT_MUTED),
                    DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
-    cursor->y += 6;
+    cursor->y += 3;
 }
 
 static void draw_relation(HDC hdc, UiCursor *cursor, int civ_id, int other_id) {
@@ -284,19 +295,22 @@ static int status_order_for_vassal_other(int status) {
 static DiplomacyEntry make_entry(int civ_id, int other_id, DiplomacyDisplayGroup group, int selected_is_vassal) {
     int sort_a = civ_id;
     int sort_b = other_id;
+    const SnapshotCiv *other = dip_civ(other_id);
     SnapshotDiplomacyRelation rel;
-    DiplomacyEntry e = {other_id, 0, 0, other_id};
-    if (selected_is_vassal && group == DIP_DISPLAY_OTHER) {
+    DiplomacyEntry e = {other_id, 0, 0, 0, other_id};
+    if (selected_is_vassal && group == DIP_DISPLAY_VASSAL) {
         sort_a = sovereign_id(civ_id);
         sort_b = sovereign_id(other_id);
     }
     rel = dip_relation(sort_a, sort_b);
-    if (group == DIP_DISPLAY_PEACE_TENSE) {
-        e.primary = rel.state == DIPLOMACY_TENSE ? 1 : 0;
-        e.secondary = rel.state == DIPLOMACY_TENSE ? -rel.border_tension : -rel.relation_score;
-    } else if (group == DIP_DISPLAY_WAR_TRUCE) {
-        e.primary = rel.state == DIPLOMACY_WAR ? 0 : 1;
-        e.secondary = rel.state == DIPLOMACY_WAR ? -relation_war_scale(civ_id, other_id) : rel.truce_years_left;
+    if (group == DIP_DISPLAY_ALLIANCE || group == DIP_DISPLAY_PEACE) {
+        e.secondary = -rel.relation_score;
+    } else if (group == DIP_DISPLAY_TENSE) {
+        e.primary = rel.state == DIPLOMACY_TRUCE ? 0 : 1;
+        e.secondary = rel.state == DIPLOMACY_TRUCE ? -rel.truce_years_left : -rel.border_tension;
+        e.population_sort = other ? -other->population : 0;
+    } else if (group == DIP_DISPLAY_WAR) {
+        e.secondary = -relation_war_scale(civ_id, other_id);
     } else if (group == DIP_DISPLAY_VASSAL) {
         e.primary = dip_is_direct_vassal(civ_id, other_id) ? 0 : 1;
         e.secondary = -(dip_civ(other_id) ? dip_civ(other_id)->current_soldiers : 0);
@@ -317,7 +331,10 @@ static void sort_entries(DiplomacyEntry *entries, int count) {
         while (j >= 0 && (entries[j].primary > key.primary ||
                (entries[j].primary == key.primary && entries[j].secondary > key.secondary) ||
                (entries[j].primary == key.primary && entries[j].secondary == key.secondary &&
-                entries[j].tertiary > key.tertiary))) {
+                entries[j].population_sort > key.population_sort) ||
+               (entries[j].primary == key.primary && entries[j].secondary == key.secondary &&
+                entries[j].population_sort == key.population_sort &&
+                entries[j].id_sort > key.id_sort))) {
             entries[j + 1] = entries[j];
             j--;
         }
@@ -329,18 +346,22 @@ static int collect_entries(int civ_id, DiplomacyDisplayGroup group, int selected
                            DiplomacyEntry *entries, int max_entries) {
     int count = 0;
     int i;
-    if (selected_is_vassal && group == DIP_DISPLAY_VASSAL) {
-        int overlord = dip_overlord(civ_id);
-        if (overlord >= 0 && count < max_entries) entries[count++] = make_entry(civ_id, overlord, group, selected_is_vassal);
-        return count;
-    }
     for (i = 0; i < dip_civ_count(); i++) {
         if (!direct_relation_visible(civ_id, i)) continue;
+        if (selected_is_vassal && group != DIP_DISPLAY_VASSAL) continue;
         if (!selected_is_vassal && display_group_for_pair(civ_id, i) != group) continue;
-        if (selected_is_vassal && group == DIP_DISPLAY_OTHER && i == dip_overlord(civ_id)) continue;
         if (count < max_entries) entries[count++] = make_entry(civ_id, i, group, selected_is_vassal);
     }
     sort_entries(entries, count);
+    return count;
+}
+
+int panel_country_diplomacy_probe_collect_tense_order(int civ_id, int *out_ids, int max_ids) {
+    DiplomacyEntry entries[MAX_CIVS];
+    int count = collect_entries(civ_id, DIP_DISPLAY_TENSE, 0, entries, MAX_CIVS);
+    int i;
+    if (!out_ids || max_ids <= 0) return count;
+    for (i = 0; i < count && i < max_ids; i++) out_ids[i] = entries[i].id;
     return count;
 }
 
@@ -355,9 +376,10 @@ static void draw_diplomacy_view_tabs(HDC hdc, UiCursor *cursor, int civ_id) {
         RECT tab = {cursor->x + i * (width + DIPLOMACY_VIEW_TAB_GAP), cursor->y,
                     cursor->x + i * (width + DIPLOMACY_VIEW_TAB_GAP) + width,
                     cursor->y + DIPLOMACY_VIEW_TAB_H};
-        fill_rect(hdc, tab, view == active ? RGB(87, 93, 78) : RGB(43, 49, 52));
-        draw_center_text(hdc, tab, display_group_label(selected_is_vassal, view),
-                         view == active ? RGB(255, 238, 190) : ui_theme_color(UI_COLOR_TEXT));
+        UiClayState state = ui_clay_state_for_rect(tab, hover_x, hover_y, view == active, 0);
+        ui_clay_draw_tab(hdc, tab, state);
+        draw_text_rect(hdc, tab, display_group_label(selected_is_vassal, view), ui_clay_text_color(state),
+                       DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
     }
     cursor->y += DIPLOMACY_VIEW_TAB_H + 8;
 }
@@ -368,7 +390,8 @@ int country_diplomacy_view_hit_test(int civ_id, RECT viewport, int scroll, int m
     selected_is_vassal = dip_overlord(civ_id) >= 0;
     count = diplomacy_view_count(selected_is_vassal);
     width = ((viewport.right - viewport.left - 8) - (count - 1) * DIPLOMACY_VIEW_TAB_GAP) / count;
-    y = viewport.top - scroll + 31;
+    (void)scroll;
+    y = viewport.top + 31;
     for (i = 0; i < count; i++) {
         RECT tab = {viewport.left + i * (width + DIPLOMACY_VIEW_TAB_GAP), y,
                     viewport.left + i * (width + DIPLOMACY_VIEW_TAB_GAP) + width,
@@ -380,16 +403,24 @@ int country_diplomacy_view_hit_test(int civ_id, RECT viewport, int scroll, int m
 
 int country_diplomacy_tab_height(int civ_id) {
     const SnapshotCiv *civ = dip_civ(civ_id);
-    int visible = 0;
-    int i;
+    DiplomacyEntry entries[MAX_CIVS];
+    int selected_is_vassal = dip_overlord(civ_id) >= 0;
     DiplomacyView view = normalize_diplomacy_view(civ_id);
-    for (i = 0; i < dip_civ_count(); i++) {
-        if (!direct_relation_visible(civ_id, i)) continue;
-        if (display_group_for_pair(civ_id, i) != view && dip_overlord(civ_id) < 0) continue;
-        visible++;
-        if (dip_overlord(civ_id) < 0 && dip_overlord(i) < 0) visible += dip_direct_count(i);
+    int count = collect_entries(civ_id, view, selected_is_vassal, entries, MAX_CIVS);
+    int height = 220 + (civ ? civ->war_front_count : 0) * 110;
+    int i;
+    if (view == DIPLOMACY_VIEW_WAR) height += country_diplomacy_war_history_height(civ);
+    for (i = 0; i < count; i++) {
+        int id = entries[i].id;
+        if (selected_is_vassal) {
+            height += 40;
+        } else {
+            height += diplomacy_relation_card_height(civ_id, id, view) + 8;
+            if (!selected_is_vassal && dip_overlord(id) < 0) height += dip_direct_count(id) * 40;
+        }
     }
-    return 220 + max(1, visible) * 205 + (civ ? civ->war_front_count : 0) * 110;
+    if (count == 0) height += 42;
+    return height;
 }
 
 static int draw_diplomacy_group(HDC hdc, UiCursor *cursor, int civ_id,
@@ -401,7 +432,7 @@ static int draw_diplomacy_group(HDC hdc, UiCursor *cursor, int civ_id,
     ui_section(hdc, cursor, display_group_label(selected_is_vassal, group));
     for (i = 0; i < count; i++) {
         int id = entries[i].id;
-        if (selected_is_vassal && group == DIP_DISPLAY_OTHER) {
+        if (selected_is_vassal) {
             draw_vassal_subrow(hdc, cursor, civ_id, id, dip_overlord(civ_id));
         } else {
             draw_relation(hdc, cursor, civ_id, id);
@@ -419,17 +450,38 @@ static int draw_diplomacy_group(HDC hdc, UiCursor *cursor, int civ_id,
     return shown;
 }
 
-void draw_country_diplomacy_tab(HDC hdc, UiCursor *cursor, int civ_id) {
+void draw_country_diplomacy_tab(HDC hdc, UiCursor *cursor, RECT viewport,
+                                int scroll, int civ_id) {
     int selected_is_vassal = dip_overlord(civ_id) >= 0;
     DiplomacyView view = normalize_diplomacy_view(civ_id);
     int shown_total;
+    UiCursor fixed = ui_cursor(viewport.left, viewport.top,
+                               viewport.right - viewport.left - 8,
+                               viewport.top + DIPLOMACY_STICKY_H);
+    UiCursor content = ui_cursor(viewport.left,
+                                 viewport.top + DIPLOMACY_STICKY_H - scroll,
+                                 viewport.right - viewport.left - 8,
+                                 cursor ? cursor->bottom : viewport.bottom);
+    int saved;
     country_diplomacy_hit_reset();
-    ui_section(hdc, cursor, tr("Diplomacy", "外交"));
-    draw_diplomacy_view_tabs(hdc, cursor, civ_id);
-    draw_army_pool(hdc, cursor, civ_id);
-    shown_total = draw_diplomacy_group(hdc, cursor, civ_id, view, selected_is_vassal);
+    diplomacy_score_tooltip_begin_scope(SCORE_TOOLTIP_SCOPE_COUNTRY_DIPLOMACY);
+    saved = SaveDC(hdc);
+    IntersectClipRect(hdc, viewport.left, viewport.top + DIPLOMACY_STICKY_H,
+                      viewport.right, viewport.bottom);
+    draw_army_pool(hdc, &content, civ_id);
+    if (view == DIPLOMACY_VIEW_WAR) draw_country_diplomacy_war_history(hdc, &content, dip_civ(civ_id));
+    shown_total = draw_diplomacy_group(hdc, &content, civ_id, view, selected_is_vassal);
     if (shown_total == 0) {
-        ui_row_text(hdc, cursor, tr("Known Countries", "已知国家"),
+        ui_row_text(hdc, &content, tr("Known Countries", "已知国家"),
                     tr("No contacted civilizations yet.", "还没有已接触文明。"));
     }
+    RestoreDC(hdc, saved);
+    fill_rect(hdc, (RECT){viewport.left, viewport.top, viewport.right,
+                          min(viewport.bottom, viewport.top + DIPLOMACY_STICKY_H)},
+              ui_theme_color(UI_COLOR_PANEL));
+    ui_section(hdc, &fixed, tr("Diplomacy", "外交"));
+    draw_diplomacy_view_tabs(hdc, &fixed, civ_id);
+    diplomacy_score_tooltip_commit_scope(SCORE_TOOLTIP_SCOPE_COUNTRY_DIPLOMACY);
+    diplomacy_score_tooltip_draw(hdc, viewport);
+    if (cursor) cursor->y = content.y;
 }

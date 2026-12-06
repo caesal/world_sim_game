@@ -394,6 +394,15 @@ int Ellipse(HDC hdc, int left, int top, int right, int bottom) {
 }
 
 BOOL InvalidateRect(HWND hwnd, const RECT *rect, BOOL erase) { (void)hwnd; (void)rect; (void)erase; return TRUE; }
+BOOL UpdateWindow(HWND hwnd) { (void)hwnd; return TRUE; }
+BOOL GetClientRect(HWND hwnd, RECT *rect) {
+    (void)hwnd;
+    if (!rect) return FALSE;
+    *rect = (RECT){0, 0, 1280, 800};
+    return TRUE;
+}
+HDC GetDC(HWND hwnd) { (void)hwnd; return CreateCompatibleDC(NULL); }
+int ReleaseDC(HWND hwnd, HDC hdc) { (void)hwnd; return DeleteDC(hdc); }
 HWND SetCapture(HWND hwnd) { return hwnd; }
 BOOL ReleaseCapture(void) { return TRUE; }
 short GetKeyState(int key) {

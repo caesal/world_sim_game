@@ -4,6 +4,7 @@
 #include "core/game_types.h"
 #include "data/province_names.h"
 #include "sim/region_boundary.h"
+#include "sim/regions_land_anchor.h"
 #include "sim/regions_validate.h"
 #include "sim/regions_shape.h"
 #include "world/terrain_query.h"
@@ -13,7 +14,6 @@
 #include <stdio.h>
 #include <string.h>
 #define REGION_SEED_TRIES 80
-#define REGION_TINY_DIVISOR 5
 #define REGION_CAPITAL_EDGE_PAD 2
 
 typedef struct {
@@ -246,7 +246,7 @@ static void consider_region_site(NaturalRegion *region, int x, int y, int *best_
 
     if (x < REGION_CAPITAL_EDGE_PAD || y < REGION_CAPITAL_EDGE_PAD ||
         x >= MAP_W - REGION_CAPITAL_EDGE_PAD || y >= MAP_H - REGION_CAPITAL_EDGE_PAD) return;
-    if (world[y][x].geography == GEO_MOUNTAIN || world[y][x].geography == GEO_CANYON ||
+    if (world[y][x].geography == GEO_LAKE || world[y][x].geography == GEO_MOUNTAIN || world[y][x].geography == GEO_CANYON ||
         world[y][x].geography == GEO_VOLCANO) return;
     if (stats.water < 2 || stats.habitability < 2) return;
     depth = same_region_depth(x, y, region->id);
@@ -275,7 +275,7 @@ static void rebuild_region_metadata(void) {
         int id = natural_regions[i].id;
         memset(&natural_regions[i], 0, sizeof(natural_regions[i]));
         natural_regions[i].id = id;
-        natural_regions[i].alive = 1;
+        natural_regions[i].alive = 0;
         natural_regions[i].owner_civ = -1;
         natural_regions[i].city_id = -1;
         natural_regions[i].port_x = -1;
@@ -285,6 +285,7 @@ static void rebuild_region_metadata(void) {
         natural_regions[i].disconnected_months = 0;
         natural_regions[i].disconnected_component_id = -1;
         natural_regions[i].name_id = -1;
+        natural_regions[i].name_heritage = CIV_HERITAGE_WESTERN;
     }
     for (y = 0; y < MAP_H; y++) {
         for (x = 0; x < MAP_W; x++) {
@@ -302,15 +303,6 @@ static void rebuild_region_metadata(void) {
             climate_counts[id][world[y][x].climate]++;
             ecology_counts[id][world[y][x].ecology]++;
             consider_region_site(region, x, y, &region->cradle_score);
-            if (world_is_coastal_land_tile(x, y)) {
-                int score = stats.water * 4 + stats.money * 3 + stats.food + stats.habitability - world_tile_cost(x, y);
-                if (!region->has_port_site || score > region->natural_defense) {
-                    region->has_port_site = 1;
-                    region->port_x = x;
-                    region->port_y = y;
-                    region->natural_defense = score;
-                }
-            }
         }
     }
     for (i = 0; i < region_count; i++) {
@@ -320,8 +312,14 @@ static void rebuild_region_metadata(void) {
         int best_climate = 0;
         int best_ecology = 0;
         if (region->tile_count <= 0) continue;
+        region->alive = 1;
         region->center_x /= region->tile_count;
         region->center_y /= region->tile_count;
+        if (world[region->center_y][region->center_x].geography == GEO_LAKE) {
+            regions_land_anchor_find_nearest_member(region->id, region->center_x,
+                                                    region->center_y, &region->center_x,
+                                                    &region->center_y);
+        }
         region->average_stats = stats_average(region->total_stats, region->tile_count);
         for (g = 1; g < GEO_COUNT; g++) if (geo_counts[i][g] > geo_counts[i][best_geo]) best_geo = g;
         for (c = 1; c < CLIMATE_COUNT; c++) if (climate_counts[i][c] > climate_counts[i][best_climate]) best_climate = c;
@@ -342,6 +340,9 @@ static void rebuild_region_metadata(void) {
         if (region->capital_x < 0) {
             region->capital_x = region->center_x;
             region->capital_y = region->center_y;
+            if (world[region->capital_y][region->capital_x].geography == GEO_LAKE) {
+                region->capital_x = region->capital_y = -1;
+            }
         }
         region->cradle_score += region->development_score + region->tile_count / 4;
     }
@@ -414,7 +415,7 @@ static void assign_unreached_land(void) {
     for (y = 0; y < MAP_H; y++) {
         for (x = 0; x < MAP_W; x++) {
             if (!is_land(world[y][x].geography) || world[y][x].region_id >= 0) continue;
-            if (region_count < MAX_NATURAL_REGIONS) {
+            if (region_count < regions_generation_cap()) {
                 world[y][x].region_id = region_count;
                 natural_regions[region_count].id = region_count;
                 natural_regions[region_count].owner_civ = -1;
@@ -427,33 +428,28 @@ static void assign_unreached_land(void) {
     }
 }
 
-static void merge_tiny_regions(int min_size) {
+static void compact_region_ids(void) {
+    int remap[MAX_NATURAL_REGIONS];
+    int next = 0;
+    int old_count = region_count;
     int i;
+    int x;
+    int y;
 
     rebuild_region_metadata();
-    for (i = 0; i < region_count; i++) {
-        NaturalRegion *region = &natural_regions[i];
-        int best = -1;
-        int best_tiles = -1;
-        int n;
-        if (region->tile_count <= 0 || region->tile_count >= min_size || region->neighbor_count <= 0) continue;
-        for (n = 0; n < region->neighbor_count; n++) {
-            int neighbor = region->neighbors[n];
-            if (neighbor >= 0 && neighbor < region_count && natural_regions[neighbor].tile_count > best_tiles) {
-                best = neighbor;
-                best_tiles = natural_regions[neighbor].tile_count;
-            }
-        }
-        if (best >= 0) {
-            int x;
-            int y;
-            for (y = 0; y < MAP_H; y++) {
-                for (x = 0; x < MAP_W; x++) {
-                    if (world[y][x].region_id == i) world[y][x].region_id = best;
-                }
-            }
+    for (i = 0; i < old_count; i++) {
+        if (natural_regions[i].tile_count > 0) remap[i] = next++;
+        else remap[i] = -1;
+    }
+    if (next == old_count) return;
+    for (y = 0; y < MAP_H; y++) {
+        for (x = 0; x < MAP_W; x++) {
+            int id = world[y][x].region_id;
+            if (id >= 0 && id < old_count) world[y][x].region_id = remap[id];
         }
     }
+    region_count = next;
+    regions_claim_cache_reset();
 }
 
 void regions_generate(int region_size_value) {
@@ -461,6 +457,9 @@ void regions_generate(int region_size_value) {
     static int seed_y[MAX_NATURAL_REGIONS];
     int land = land_tile_count();
     int target_size = regions_target_size_from_slider(region_size_value);
+    int region_cap = regions_generation_cap();
+    int repair_headroom = max(32, region_cap / 3);
+    int target_capacity = max(1, region_cap - repair_headroom);
     int target_count;
 
     regions_reset();
@@ -468,19 +467,20 @@ void regions_generate(int region_size_value) {
         dirty_mark_territory();
         return;
     }
-    target_count = clamp(land / target_size, 1, MAX_NATURAL_REGIONS);
+    target_size = max(target_size, (land + target_capacity - 1) / target_capacity);
+    target_count = clamp(land / target_size, 1, target_capacity);
     choose_region_seeds(target_count, seed_x, seed_y);
     grow_regions_from_seeds(target_count, target_size, seed_x, seed_y);
     assign_unreached_land();
-    merge_tiny_regions(max(24, target_size / REGION_TINY_DIVISOR));
     regions_validate_postprocess(target_size);
+    compact_region_ids();
     rebuild_region_metadata();
     regions_shape_refine(target_size);
     regions_shape_repair_ugly(target_size);
     regions_validate_light_postprocess(target_size);
+    compact_region_ids();
     rebuild_region_metadata();
     compute_direction_scores();
-    province_names_assign_all();
     log_region_generation_debug(region_size_value, target_size, target_count);
     region_boundary_debug_summary();
     dirty_mark_territory();

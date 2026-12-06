@@ -4,13 +4,13 @@
 #include "sim/diplomacy.h"
 #include "sim/disorder.h"
 #include "sim/population.h"
-#include "sim/plague.h"
 #include "sim/ports.h"
 #include "sim/regions.h"
 #include "sim/route_potential.h"
 #include "sim/sea_lanes.h"
 #include "sim/simulation.h"
 #include "sim/technology.h"
+#include "sim/world_announcement.h"
 #include <stdlib.h>
 #include <string.h>
 #define MARITIME_TARGET_KEEP 8
@@ -102,7 +102,6 @@ void maritime_update_migration(void) {
             int to_city = (int)(receiver - cities);
             int moved = population_migrate_between_cities(from_city, to_city, migrants);
             if (moved > 0) {
-                plague_notify_migration(from_city, to_city, moved);
                 changed = 1;
             }
         }
@@ -247,11 +246,12 @@ void maritime_try_overseas_expansion(int civ_id, int resource_score, char *log, 
             if (city_cap_fallback) append_log(log, log_size, "[Expansion] Island claim failed: city cap and no owner admin city. ");
             continue;
         }
-        if (city_cap_fallback) append_log(log, log_size, "[Expansion] Claimed island as dependency of nearest owned city. ");
+        if (city_cap_fallback) append_log(log, log_size, "[Expansion] Claimed island with its local region city. ");
         if (civ_id >= 0 && civ_id < MAX_CIVS) overseas_target_cursor[civ_id] = (unsigned char)((index + 1) % MARITIME_TARGET_KEEP);
         if (sea_stability > 0 && !civs[civ_id].deep_sea_route_unlocked_event_done) {
             disorder_relieve(civ_id, 25);
             civs[civ_id].deep_sea_route_unlocked_event_done = 1;
+            world_announcement_emit_deep_sea_first(civ_id);
         }
         event_log_push_structured(EVENT_TYPE_EXPANSION_CLAIMED, EVENT_SEVERITY_INFO,
                                   civ_id, -1, targets[index].land_region_id, -1, 0, 1, NULL);

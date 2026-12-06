@@ -2,23 +2,30 @@
 
 #include "core/profiler.h"
 #include "game/game_loop.h"
+#include "render/panel_alliance.h"
+#include "render/panel_map_legend_glyphs.h"
+#include "render/panel_map_water_legend.h"
+#include "render/panel_map_speed_badge.h"
+#include "render/snapshot_ui.h"
+#include "ui/ui_clay_primitives.h"
+#include "ui/ui_clay_widgets.h"
+#include "ui/ui_pressed_state.h"
 #include "ui/ui_theme.h"
 
-static void draw_side_panel_handle(HDC hdc, RECT client) {
+void draw_side_panel_handle(HDC hdc, RECT client) {
     RECT handle = get_side_panel_handle_rect(client);
-    COLORREF bg = side_panel_collapsed ? RGB(38, 48, 54) : RGB(33, 40, 46);
-    COLORREF fg = RGB(220, 228, 232);
-    HBRUSH border;
     int hot = point_in_rect(handle, hover_x, hover_y);
-    int pressed = hot && (GetKeyState(VK_LBUTTON) & 0x8000);
+    UiClayState state = ui_clay_state_from_flags(
+        hot, hot && (GetKeyState(VK_LBUTTON) & 0x8000), 0, 0);
 
-    if (hot) bg = RGB(54, 66, 74);
-    if (pressed) bg = RGB(64, 75, 82);
-    fill_rect(hdc, handle, bg);
-    border = CreateSolidBrush(RGB(75, 90, 100));
-    FrameRect(hdc, &handle, border);
-    DeleteObject(border);
-    draw_center_text(hdc, handle, side_panel_collapsed ? "<" : ">", fg);
+    ui_clay_draw_icon_button(hdc, handle, side_panel_collapsed ? "<" : ">", state);
+}
+
+static int alliance_view_should_draw_country_panel(void) {
+    const SnapshotCiv *civ;
+    if (display_mode != DISPLAY_ALLIANCE || selected_alliance_id >= 0 || selected_civ < 0) return 0;
+    civ = snapshot_ui_civ(selected_civ);
+    return civ && civ->alive && civ->alliance_display_id < 0;
 }
 
 void draw_side_panel(HDC hdc, RECT client) {
@@ -33,68 +40,66 @@ void draw_side_panel(HDC hdc, RECT client) {
                                   DEFAULT_PITCH | FF_SWISS, L"Microsoft YaHei UI");
     HFONT old_font;
 
-    fill_rect(hdc, panel, ui_theme_color(UI_COLOR_PANEL));
-    fill_rect(hdc, divider, ui_theme_color(UI_COLOR_PANEL_LINE));
-    draw_side_panel_handle(hdc, client);
     if (side_panel_collapsed) {
+        draw_side_panel_handle(hdc, client);
         DeleteObject(title_font);
         DeleteObject(body_font);
         return;
     }
+    ui_clay_draw_panel(hdc, panel, UI_CLAY_STATE_NORMAL);
+    fill_rect(hdc, divider, ui_theme_color(UI_COLOR_PANEL_LINE));
     draw_panel_tabs(hdc, client);
 
     old_font = SelectObject(hdc, title_font);
-    if (panel_tab == PANEL_COUNTRY) draw_country_panel(hdc, client, x, title_font, body_font);
+    if (panel_tab == PANEL_COUNTRY && display_mode == DISPLAY_ALLIANCE &&
+        !alliance_view_should_draw_country_panel())
+        draw_alliance_panel(hdc, client, x, title_font, body_font);
+    else if (panel_tab == PANEL_COUNTRY) draw_country_panel(hdc, client, x, title_font, body_font);
     else if (panel_tab == PANEL_POPULATION) draw_population_panel(hdc, client, x, title_font, body_font);
     else if (panel_tab == PANEL_PLAGUE) draw_plague_panel(hdc, client, x, title_font, body_font);
     else if (panel_tab == PANEL_WORLD) draw_worldgen_panel(hdc, client, x, title_font, body_font);
     else draw_debug_panel(hdc, client, x, title_font, body_font);
 
     SelectObject(hdc, old_font);
+    draw_side_panel_handle(hdc, client);
     DeleteObject(title_font);
     DeleteObject(body_font);
 }
 
 void draw_bottom_bar(HDC hdc, RECT client) {
-    RECT bar = {0, client.bottom - BOTTOM_BAR_H, client.right - side_panel_w, client.bottom};
+    int panel_w = ui_side_panel_reserved_width();
+    RECT bar = {0, client.bottom - BOTTOM_BAR_H, client.right - panel_w, client.bottom};
     RECT play = get_play_button_rect(client);
-    char text[256];
-    const char *speed_name_zh[SPEED_COUNT] = {"观察 10秒/月", "慢速 5秒/月", "正常 1秒/月", "快速 0.25秒/月", "极速 0.1秒/月"};
-    const char *speed_name = ui_language == UI_LANG_ZH ? speed_name_zh[speed_index] : SPEED_NAMES[speed_index];
-    int actual_ms = game_loop_actual_ms_per_month();
     int pending = game_loop_pending_months();
     RuntimeProfilerSnapshot profiler;
-    const char *render_status;
-    const char *sim_status;
-    char actual_text[32];
-    RECT status_rect = {336, client.bottom - 40, client.right - side_panel_w - 12, client.bottom - 8};
+    int play_hot = point_in_rect_local(play, hover_x, hover_y);
+    UiClayState play_state = ui_clay_state_from_flags(
+        play_hot, ui_pressed_control_is_active(UI_PRESSED_PLAY, 0) ||
+        (play_hot && (GetKeyState(VK_LBUTTON) & 0x8000)), auto_run, 0);
     int i;
 
     profiler_snapshot(&profiler);
-    render_status = profiler.render_avg_ms <= 18 ? tr("smooth", "流畅") :
-                    profiler.render_avg_ms <= 33 ? tr("busy", "繁忙") : tr("slow", "偏慢");
-    sim_status = !auto_run ? tr("paused", "已暂停") :
-                 game_loop_simulation_overloaded() ? tr("overloaded", "过载") : tr("stable", "稳定");
-    if (actual_ms > 0) snprintf(actual_text, sizeof(actual_text), "%.1fs/%s", actual_ms / 1000.0, tr("month", "月"));
-    else snprintf(actual_text, sizeof(actual_text), "--");
 
-    fill_rect(hdc, bar, ui_theme_color(UI_COLOR_CHROME));
-    fill_rect(hdc, play, auto_run ? RGB(87, 93, 78) : RGB(48, 56, 58));
-    draw_center_text(hdc, play, auto_run ? "||" : ">", RGB(245, 248, 250));
+    ui_clay_draw_bar_shell(hdc, bar);
+    ui_clay_draw_icon_button(hdc, play, auto_run ? "||" : ">", play_state);
 
     for (i = 0; i < SPEED_COUNT; i++) {
         RECT button = get_speed_button_rect(client, i);
-        fill_rect(hdc, button, i == speed_index ? RGB(87, 93, 78) : RGB(48, 56, 58));
-        draw_center_text(hdc, button, speed_button_icon(i), RGB(235, 240, 244));
+        int hot = point_in_rect_local(button, hover_x, hover_y);
+        UiClayState state = ui_clay_state_from_flags(
+            hot, ui_pressed_control_is_active(UI_PRESSED_SPEED, i) ||
+            (hot && (GetKeyState(VK_LBUTTON) & 0x8000)), i == speed_index, 0);
+        ui_clay_draw_icon_button(hdc, button, speed_button_icon(i), state);
     }
 
-    snprintf(text, sizeof(text), "%s: %s %dms | %s: %s %s/%s | %s: %s | %s: %d | %s: %s",
-             tr("Render", "渲染"), render_status, profiler.render_avg_ms,
-             tr("Sim target", "模拟目标"), speed_name, speed_seconds_text(speed_index), tr("month", "月"),
-             tr("Actual", "实际"), actual_text, tr("Queue", "队列"), pending,
-             tr("Status", "状态"), sim_status);
-    draw_text_rect(hdc, status_rect, text, RGB(225, 230, 235),
-                   DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+    panel_map_draw_bottom_status_chips(hdc, client, panel_w, ui_language,
+                                       profiler.render_avg_ms, pending, auto_run,
+                                       game_loop_simulation_overloaded());
+}
+
+void draw_map_frame_overlay(HDC hdc, RECT client) {
+    (void)client;
+    panel_map_draw_actual_speed_badge(hdc, client, game_loop_actual_ms_per_month());
 }
 
 static void draw_legend_item(HDC hdc, int x, int y, COLORREF color, const char *name) {
@@ -105,6 +110,82 @@ static void draw_legend_item(HDC hdc, int x, int y, COLORREF color, const char *
 
 static void draw_legend_group(HDC hdc, int x, int y, const char *name) {
     draw_text_line(hdc, x, y, name, RGB(156, 174, 184));
+}
+
+static int alliance_legend_army(const RenderSnapshot *snapshot, const AllianceSnapshotRecord *alliance) {
+    int i, total = 0;
+    for (i = 0; snapshot && alliance && i < alliance->member_count && i < MAX_CIVS; i++) {
+        int member = alliance->members[i];
+        if (member >= 0 && member < snapshot->civ_count && snapshot->civs[member].alive)
+            total += snapshot->civs[member].current_soldiers;
+    }
+    return total;
+}
+
+int panel_map_probe_alliance_legend_before(const RenderSnapshot *snapshot, int a_index, int b_index) {
+    const AllianceSnapshotRecord *a;
+    const AllianceSnapshotRecord *b;
+    int army_a, army_b;
+    if (!snapshot || a_index < 0 || b_index < 0 ||
+        a_index >= snapshot->alliance_count || b_index >= snapshot->alliance_count) return 0;
+    a = &snapshot->alliances[a_index];
+    b = &snapshot->alliances[b_index];
+    if (a->member_count != b->member_count) return a->member_count > b->member_count;
+    army_a = alliance_legend_army(snapshot, a);
+    army_b = alliance_legend_army(snapshot, b);
+    if (army_a != army_b) return army_a > army_b;
+    return a->id < b->id;
+}
+
+static int draw_alliance_legend(HDC hdc, int x, int y, int line_h) {
+    const RenderSnapshot *snapshot = snapshot_ui_current();
+    int i, active_count = 0;
+    int order[ALLIANCE_MAX];
+    int drawn = 0;
+    draw_legend_group(hdc, x, y, tr("Alliances", "同盟"));
+    y += line_h;
+    if (!snapshot || snapshot->alliance_count <= 0) {
+        draw_legend_item(hdc, x, y, RGB(124, 132, 136), tr("No alliances", "无同盟"));
+        return y + line_h;
+    }
+    for (i = 0; i < snapshot->alliance_count && i < ALLIANCE_MAX; i++) {
+        int j;
+        if (!snapshot->alliances[i].active) continue;
+        for (j = active_count; j > 0; j--) {
+            if (!panel_map_probe_alliance_legend_before(snapshot, i, order[j - 1])) break;
+            order[j] = order[j - 1];
+        }
+        order[j] = i;
+        active_count++;
+    }
+    if (active_count <= 0) {
+        draw_legend_item(hdc, x, y, RGB(124, 132, 136), tr("No alliances", "无同盟"));
+        return y + line_h;
+    }
+    for (i = 0; i < active_count && drawn < 8; i++) {
+        const AllianceSnapshotRecord *alliance = &snapshot->alliances[order[i]];
+        char label[128];
+        const char *name = ui_language == UI_LANG_ZH ? alliance->name_zh : alliance->name_en;
+        snprintf(label, sizeof(label), "%s (%d)", name, alliance->member_count);
+        draw_legend_item(hdc, x, y, (COLORREF)alliance->color, label);
+        y += line_h;
+        drawn++;
+    }
+    if (drawn < active_count) {
+        char more[48];
+        snprintf(more, sizeof(more), "+%d %s", active_count - drawn, tr("more", "更多"));
+        draw_text_line(hdc, x + 22, y, more, RGB(174, 186, 190));
+        y += line_h;
+    }
+    return y;
+}
+
+static void draw_legend_background(HDC hdc, RECT box) {
+    HBRUSH border = CreateSolidBrush(ui_theme_color(UI_COLOR_PANEL_LINE));
+    fill_rect_alpha(hdc, box, ui_theme_color(UI_COLOR_PANEL),
+                    (BYTE)ui_theme_overlay_alpha());
+    FrameRect(hdc, &box, border);
+    DeleteObject(border);
 }
 
 void draw_map_legend(HDC hdc, RECT client) {
@@ -125,41 +206,53 @@ void draw_map_legend(HDC hdc, RECT client) {
     int x;
     int y;
     int i;
-    int show_geography = display_mode != DISPLAY_CLIMATE;
+    int route_only = display_mode == DISPLAY_ROUTE_POTENTIAL;
+    int show_geography = !route_only && display_mode != DISPLAY_CLIMATE;
     int show_climate = display_mode == DISPLAY_POLITICAL || display_mode == DISPLAY_REGIONS ||
-                       display_mode == DISPLAY_ROUTE_POTENTIAL || display_mode == DISPLAY_ALL ||
+                       display_mode == DISPLAY_ALL ||
                        display_mode == DISPLAY_CLIMATE;
-    int show_routes = display_mode == DISPLAY_ROUTE_POTENTIAL;
+    int show_routes = route_only;
+    int show_city_glyphs = display_mode == DISPLAY_POLITICAL;
     RECT box = get_map_legend_box_rect(client);
     RECT toggle = get_map_legend_toggle_rect(client);
-    HBRUSH border_brush;
+    UiClayState toggle_state;
     int saved_dc;
+    int collapsed;
 
     if (IsRectEmpty(&box)) return;
+    collapsed = map_legend_collapsed || (box.bottom - box.top <= 40);
 
-    fill_rect_alpha(hdc, box, RGB(31, 37, 43), 218);
-    border_brush = CreateSolidBrush(RGB(76, 92, 104));
-    FrameRect(hdc, &box, border_brush);
-    DeleteObject(border_brush);
+    draw_legend_background(hdc, box);
     saved_dc = SaveDC(hdc);
     IntersectClipRect(hdc, box.left, box.top, box.right, box.bottom);
-    fill_rect_alpha(hdc, toggle, RGB(47, 58, 68), 236);
-    draw_center_text(hdc, toggle, map_legend_collapsed ? "^" : "v", RGB(236, 242, 246));
-    draw_text_line(hdc, box.left + 10, box.top + 8, tr("Map Legend", "地图图例"), RGB(245, 245, 245));
-    if (map_legend_collapsed) {
+    toggle_state = ui_clay_state_for_rect(toggle, hover_x, hover_y, 0, 0);
+    ui_clay_draw_icon_button(hdc, toggle, collapsed ? "^" : "v", toggle_state);
+    if (collapsed) {
         RestoreDC(hdc, saved_dc);
         return;
     }
+    draw_text_line(hdc, box.left + 10, box.top + 8, tr("Map Legend", "地图图例"), RGB(245, 245, 245));
 
     x = box.left + 10;
     y = box.top + 30;
 
-    if (show_geography) {
-        draw_legend_group(hdc, x, y, tr("Water", "水域"));
+    if (display_mode == DISPLAY_ALLIANCE) {
+        draw_alliance_legend(hdc, x, y, line_h);
+        RestoreDC(hdc, saved_dc);
+        return;
+    }
+
+    if (show_routes && !show_geography && !show_climate) {
+        draw_legend_group(hdc, x, y, tr("Routes", "航道"));
         y += line_h;
-        draw_legend_item(hdc, x, y, RGB(92, 177, 214), tr("Shallow Sea", "浅海"));
-        draw_legend_item(hdc, x, y + line_h, RGB(38, 92, 154), tr("Deep Sea", "深海"));
-        y += line_h * 3;
+        draw_legend_item(hdc, x, y, RGB(240, 238, 218), tr("Shallow route", "浅海航道"));
+        draw_legend_item(hdc, x, y + line_h, RGB(70, 74, 78), tr("Deep route", "深海航道"));
+        RestoreDC(hdc, saved_dc);
+        return;
+    }
+
+    if (show_geography) {
+        y = panel_map_water_legend_draw(hdc, x, y, line_h);
         draw_legend_group(hdc, x, y - line_h, tr("Terrain", "地形"));
         for (i = 0; i < geo_count; i++) {
             draw_legend_item(hdc, x, y + i * line_h, geography_color(geographies[i]), geography_name(geographies[i]));
@@ -183,6 +276,16 @@ void draw_map_legend(HDC hdc, RECT client) {
             draw_legend_item(hdc, x, y, RGB(240, 238, 218), tr("Shallow route", "浅海航道"));
             draw_legend_item(hdc, x, y + line_h, RGB(70, 74, 78), tr("Deep route", "深海航道"));
         }
+    }
+    if (show_city_glyphs) {
+        x = box.left + 370;
+        y = box.top + 30;
+        panel_map_legend_draw_glyph_item(hdc, x, y, ICON_CITY_OUTPOST, 0, 0, tr("Outpost", "据点"));
+        panel_map_legend_draw_glyph_item(hdc, x, y + line_h, ICON_CITY_VILLAGE, 0, 0, tr("Village", "村落"));
+        panel_map_legend_draw_glyph_item(hdc, x, y + line_h * 2, ICON_CITY_TOWN, 0, 0, tr("Town", "城镇"));
+        panel_map_legend_draw_glyph_item(hdc, x, y + line_h * 3, ICON_CITY_STAGE, 0, 0, tr("City", "城市"));
+        panel_map_legend_draw_glyph_item(hdc, x, y + line_h * 4, ICON_HARBOR, 1, 0, tr("Harbor", "港口"));
+        panel_map_legend_draw_capital_pair_item(hdc, x, y + line_h * 5);
     }
     RestoreDC(hdc, saved_dc);
 }

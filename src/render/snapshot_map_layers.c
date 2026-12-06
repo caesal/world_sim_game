@@ -1,9 +1,15 @@
 #include "render/snapshot_map_layers.h"
 
+#include "render/map_display_policy.h"
+#include "render/map_ownership_surface.h"
+#include "render/map_presentation_policy.h"
 #include "render/render_context.h"
 #include "render/render_map_internal.h"
 #include "render/river_render.h"
+#include "render/wind_render.h"
 #include "world/terrain_query.h"
+
+#include <stddef.h>
 
 static const SnapshotTile *snap_tile(const RenderSnapshot *snapshot, int x, int y) {
     if (!snapshot || x < 0 || y < 0 || x >= snapshot->map_w || y >= snapshot->map_h) return NULL;
@@ -18,6 +24,15 @@ static int snap_alive_owner(const RenderSnapshot *snapshot, int owner) {
     return snapshot && owner >= 0 && owner < snapshot->civ_count && snapshot->civs[owner].alive;
 }
 
+static int snap_owner_for_tile(const RenderSnapshot *snapshot, const SnapshotTile *tile) {
+    ptrdiff_t idx;
+    if (!snapshot || !tile) return -1;
+    idx = tile - snapshot->tiles;
+    if (idx < 0 || idx >= (ptrdiff_t)(snapshot->map_w * snapshot->map_h)) return -1;
+    return map_ownership_surface_snapshot_owner(snapshot, (int)(idx % snapshot->map_w),
+                                                (int)(idx / snapshot->map_w), NULL);
+}
+
 static int sx(MapLayout layout, const RenderSnapshot *snapshot, int x) {
     return layout.map_x + x * layout.draw_w / max(1, snapshot->map_w);
 }
@@ -26,75 +41,48 @@ static int sy(MapLayout layout, const RenderSnapshot *snapshot, int y) {
     return layout.map_y + y * layout.draw_h / max(1, snapshot->map_h);
 }
 
-static COLORREF snapshot_water_color(const SnapshotTile *tile) {
-    if (!tile) return RGB(38, 92, 154);
-    if (tile->water_depth == WATER_DEPTH_NONE) return RGB(38, 92, 154);
-    return blend_color(RGB(92, 177, 214), RGB(38, 92, 154),
-                       clamp(tile->water_deep_percent, 0, 100));
-}
-
-static COLORREF snapshot_overview_color(const SnapshotTile *tile) {
-    COLORREF base;
-    COLORREF climate;
-    int blend;
-    int elev;
-    if (!tile) return RGB(38, 92, 154);
-    base = snap_land(tile) ? geography_color((Geography)tile->geography) : snapshot_water_color(tile);
-    climate = climate_color((Climate)tile->climate);
-    blend = snap_land(tile) ? 48 : 18;
-    elev = tile->elevation;
-    base = blend_color(base, climate, blend);
-    if (!snap_land(tile)) return base;
-    if (elev > 55) return blend_color(base, RGB(38, 35, 32), clamp((elev - 55) / 3, 0, 18));
-    return blend_color(base, RGB(236, 230, 198), clamp((55 - elev) / 4, 0, 12));
-}
-
 static COLORREF snapshot_tile_color(const RenderSnapshot *snapshot, int x, int y) {
     const SnapshotTile *tile = snap_tile(snapshot, x, y);
-    COLORREF base;
-    if (!tile) return RGB(38, 92, 154);
-    switch (display_mode) {
-        case DISPLAY_CLIMATE:
-            return climate_color((Climate)tile->climate);
-        case DISPLAY_GEOGRAPHY:
-            return snap_land(tile) ? geography_color((Geography)tile->geography) : snapshot_water_color(tile);
-        case DISPLAY_REGIONS:
-            base = snapshot_overview_color(tile);
-            if (tile->region_id >= 0) {
-                int id = tile->region_id;
-                COLORREF region = RGB(92 + (id * 37) % 112, 105 + (id * 53) % 96, 86 + (id * 29) % 104);
-                base = blend_color(base, region, 44);
-            }
-            return base;
-        case DISPLAY_POLITICAL:
-        case DISPLAY_ALL:
-            base = snapshot_overview_color(tile);
-            if (snap_land(tile) && tile->owner >= 0 && tile->owner < snapshot->civ_count &&
-                snapshot->civs[tile->owner].alive) {
-                base = blend_color(base, (COLORREF)snapshot->civs[tile->owner].color, 46);
-            }
-            return base;
-        default:
-            return snapshot_overview_color(tile);
-    }
+    return map_display_policy_snapshot_tile_color(snapshot, tile, display_mode);
 }
 
 static void draw_snapshot_tiles(HDC hdc, RECT client, MapLayout layout) {
     const RenderSnapshot *snapshot = render_context_snapshot();
-    int x;
-    int y;
-    if (!snapshot || !snapshot->world_generated) {
-        fill_rect(hdc, client, RGB(64, 133, 178));
-        return;
-    }
-    fill_rect(hdc, client, RGB(79, 160, 215));
-    for (y = 0; y < snapshot->map_h; y++) {
-        for (x = 0; x < snapshot->map_w; x++) {
-            RECT r = {sx(layout, snapshot, x), sy(layout, snapshot, y),
-                      sx(layout, snapshot, x + 1), sy(layout, snapshot, y + 1)};
-            fill_rect(hdc, r, snapshot_tile_color(snapshot, x, y));
+    RECT map_rect = {layout.map_x, layout.map_y,
+                     layout.map_x + layout.draw_w,
+                     layout.map_y + layout.draw_h};
+    RECT viewport = get_map_content_rect(client);
+    RECT visible;
+    HBRUSH brush = (HBRUSH)GetStockObject(DC_BRUSH);
+    COLORREF old_brush = GetDCBrushColor(hdc);
+    int px, py;
+    if (!IntersectRect(&visible, &map_rect, &viewport)) return;
+    if (!snapshot || !snapshot->world_generated) return;
+    for (py = visible.top; py < visible.bottom; py++) {
+        int tile_y = clamp((int)((long long)(py - layout.map_y) *
+                         snapshot->map_h / max(1, layout.draw_h)),
+                         0, snapshot->map_h - 1);
+        for (px = visible.left; px < visible.right;) {
+            int tile_x = clamp((int)((long long)(px - layout.map_x) *
+                             snapshot->map_w / max(1, layout.draw_w)),
+                             0, snapshot->map_w - 1);
+            int right = layout.map_x + (int)(((long long)(tile_x + 1) *
+                        layout.draw_w + snapshot->map_w - 1) /
+                        snapshot->map_w);
+            const SnapshotTile *tile = snap_tile(snapshot, tile_x, tile_y);
+            RECT run = {
+                px, py, min(visible.right, max(px + 1, right)), py + 1
+            };
+            if (tile->geography != GEO_OCEAN &&
+                tile->geography != GEO_BAY) {
+                SetDCBrushColor(
+                    hdc, snapshot_tile_color(snapshot, tile_x, tile_y));
+                FillRect(hdc, &run, brush);
+            }
+            px = run.right;
         }
     }
+    SetDCBrushColor(hdc, old_brush);
 }
 
 static void edge_line(HDC hdc, MapLayout layout, const RenderSnapshot *snapshot,
@@ -108,9 +96,12 @@ static int edge_differs(const RenderSnapshot *snapshot, const SnapshotTile *a,
     if (!a || !b) return 0;
     if (kind == 0) return snap_land(a) != snap_land(b);
     if (kind == 1) {
+        int owner_a, owner_b;
         if (!snap_land(a) || !snap_land(b)) return 0;
-        if (!snap_alive_owner(snapshot, a->owner) || !snap_alive_owner(snapshot, b->owner)) return 0;
-        return a->owner != b->owner;
+        owner_a = snap_owner_for_tile(snapshot, a);
+        owner_b = snap_owner_for_tile(snapshot, b);
+        if (!snap_alive_owner(snapshot, owner_a) || !snap_alive_owner(snapshot, owner_b)) return 0;
+        return owner_a != owner_b;
     }
     if (kind == 2) {
         if (!snap_land(a) || !snap_land(b)) return 0;
@@ -149,7 +140,7 @@ void draw_snapshot_terrain_layer(HDC hdc, RECT client, MapLayout layout) {
 }
 
 void draw_snapshot_coast_layer(HDC hdc, RECT client, MapLayout layout) {
-    draw_edges(hdc, client, layout, 0, RGB(244, 232, 190), 2);
+    draw_edges(hdc, client, layout, 0, RGB(196, 202, 184), 1);
 }
 
 void draw_snapshot_political_layer(HDC hdc, RECT client, MapLayout layout) {
@@ -159,7 +150,10 @@ void draw_snapshot_political_layer(HDC hdc, RECT client, MapLayout layout) {
 }
 
 void draw_snapshot_hydrology_layer(HDC hdc, RECT client, MapLayout layout) {
-    river_render_draw_layer(hdc, client, layout);
+    const RenderSnapshot *snapshot = render_context_snapshot();
+    if (map_display_policy_shows_wind(display_mode))
+        wind_render_draw_layer(hdc, client, layout, snapshot);
+    river_render_draw_layer(hdc, client, layout, snapshot);
 }
 
 static void draw_snapshot_grid_overlay(HDC hdc, MapLayout layout) {
@@ -187,9 +181,15 @@ static void draw_snapshot_grid_overlay(HDC hdc, MapLayout layout) {
 }
 
 void draw_snapshot_border_layer(HDC hdc, RECT client, MapLayout layout) {
+    const RenderSnapshot *snapshot = render_context_snapshot();
+    int province_w;
+    int country_w;
     (void)client;
+    if (!snapshot || !snapshot->world_generated) return;
+    province_w = map_presentation_province_border_width(snapshot->map_w, snapshot->map_h, 1);
+    country_w = map_presentation_country_border_width(snapshot->map_w, snapshot->map_h, 2);
     if (display_mode == DISPLAY_REGIONS) draw_edges(hdc, client, layout, 3, RGB(44, 54, 46), 1);
-    draw_edges(hdc, client, layout, 2, RGB(70, 62, 50), 1);
-    draw_edges(hdc, client, layout, 1, RGB(34, 30, 24), 2);
+    draw_edges(hdc, client, layout, 2, RGB(70, 62, 50), province_w);
+    draw_edges(hdc, client, layout, 1, RGB(34, 30, 24), country_w);
     draw_snapshot_grid_overlay(hdc, layout);
 }

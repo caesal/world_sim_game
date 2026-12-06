@@ -21,6 +21,10 @@ static inline LONG platform_atomic_exchange(volatile LONG *value, LONG next) {
     return InterlockedExchange(value, next);
 }
 
+static inline LONG platform_atomic_compare_exchange(volatile LONG *value, LONG next, LONG expected) {
+    return InterlockedCompareExchange(value, next, expected);
+}
+
 static inline LONG platform_atomic_read(volatile LONG *value) {
     return InterlockedAdd(value, 0);
 }
@@ -41,6 +45,10 @@ static inline LONG platform_atomic_add(volatile LONG *value, LONG delta) {
 
 static inline LONG platform_atomic_exchange(volatile LONG *value, LONG next) {
     return __sync_lock_test_and_set(value, next);
+}
+
+static inline LONG platform_atomic_compare_exchange(volatile LONG *value, LONG next, LONG expected) {
+    return __sync_val_compare_and_swap(value, expected, next);
 }
 
 static inline LONG platform_atomic_read(volatile LONG *value) {
