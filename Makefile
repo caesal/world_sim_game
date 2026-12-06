@@ -639,9 +639,30 @@ sdl-windows:
 	$(MAKE) sdl SDL_TARGET=world_sim_sdl.exe
 
 mac-app: sdl
-	mkdir -p "$(APP_NAME)/Contents/MacOS" "$(APP_NAME)/Contents/Resources"
+	mkdir -p "$(APP_NAME)/Contents/MacOS" "$(APP_NAME)/Contents/Resources" "$(APP_NAME)/Contents/Frameworks"
+	rm -rf "$(APP_NAME)/Contents/Resources/data" "$(APP_NAME)/Contents/Resources/assets" "$(APP_NAME)/Contents/Frameworks"/*
 	cp "$(SDL_TARGET)" "$(APP_NAME)/Contents/MacOS/world_sim"
 	cp -R data "$(APP_NAME)/Contents/Resources/"
+	mkdir -p "$(APP_NAME)/Contents/Resources/assets/icons" \
+		"$(APP_NAME)/Contents/Resources/assets/worldgen_ui" \
+		"$(APP_NAME)/Contents/Resources/assets/ocean_decoration_reference/motifs" \
+		"$(APP_NAME)/Contents/Resources/assets/fonts"
+	cp assets/icons/*.png "$(APP_NAME)/Contents/Resources/assets/icons/"
+	cp assets/worldgen_ui/*.png "$(APP_NAME)/Contents/Resources/assets/worldgen_ui/"
+	cp assets/ocean_decoration_reference/ocean_texture_reference.png \
+		assets/ocean_decoration_reference/motifs_manifest.tsv \
+		"$(APP_NAME)/Contents/Resources/assets/ocean_decoration_reference/"
+	awk -F '\t' 'NR > 1 { print $$2 }' assets/ocean_decoration_reference/motifs_manifest.tsv | \
+		while IFS= read -r motif; do \
+			cp "assets/ocean_decoration_reference/$$motif" \
+				"$(APP_NAME)/Contents/Resources/assets/ocean_decoration_reference/$$motif"; \
+		done
+	cp assets/fonts/NotoSansCJKsc-Regular.otf assets/fonts/OFL.txt \
+		assets/fonts/SOURCE.md "$(APP_NAME)/Contents/Resources/assets/fonts/"
+	sips -s format icns assets/app_icon.png \
+		--out "$(APP_NAME)/Contents/Resources/app_icon.icns" >/dev/null
+	$(PYTHON) tools/bundle_macos_dylibs.py \
+		"$(APP_NAME)/Contents/MacOS/world_sim" "$(APP_NAME)/Contents/Frameworks"
 	printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
 	'<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
 	'<plist version="1.0"><dict>' \
@@ -649,9 +670,11 @@ mac-app: sdl
 	'<key>CFBundleIdentifier</key><string>local.world-sim</string>' \
 	'<key>CFBundleName</key><string>World Sim</string>' \
 	'<key>CFBundlePackageType</key><string>APPL</string>' \
+	'<key>CFBundleIconFile</key><string>app_icon</string>' \
 	'<key>NSPrincipalClass</key><string>NSApplication</string>' \
 	'<key>NSHighResolutionCapable</key><true/>' \
 	'</dict></plist>' > "$(APP_NAME)/Contents/Info.plist"
+	codesign --force --deep --sign - "$(APP_NAME)"
 
 $(RESOURCE_OBJECT): $(RESOURCE_SCRIPT) src/resource.h assets/app_icon.ico
 	mkdir -p build
