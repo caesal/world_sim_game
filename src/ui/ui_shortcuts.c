@@ -44,7 +44,7 @@ int handle_shortcut(HWND hwnd, WPARAM key) {
         ui_forms_apply_selected(hwnd);
         return 1;
     }
-    if (key == VK_F5 || key == 'R') {
+    if (key == VK_F5) {
         ui_worldgen_command_generate(hwnd);
         return 1;
     }
