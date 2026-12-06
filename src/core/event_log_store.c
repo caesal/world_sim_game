@@ -1,7 +1,11 @@
 #include "core/event_log_store.h"
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <pthread.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -14,6 +18,8 @@ static StoredEvent *events;
 static int event_count;
 static int event_capacity;
 static int next_event_id = 1;
+
+#ifdef _WIN32
 static CRITICAL_SECTION store_lock;
 static INIT_ONCE store_lock_once = INIT_ONCE_STATIC_INIT;
 
@@ -26,6 +32,16 @@ static BOOL CALLBACK event_store_lock_init_once(PINIT_ONCE once, PVOID param, PV
 static void event_store_lock_init(void) {
     InitOnceExecuteOnce(&store_lock_once, event_store_lock_init_once, NULL, NULL);
 }
+#define STORE_LOCK() EnterCriticalSection(&store_lock)
+#define STORE_UNLOCK() LeaveCriticalSection(&store_lock)
+#else
+static pthread_mutex_t store_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void event_store_lock_init(void) {
+}
+#define STORE_LOCK() pthread_mutex_lock(&store_lock)
+#define STORE_UNLOCK() pthread_mutex_unlock(&store_lock)
+#endif
 
 static int ensure_capacity_locked(int needed) {
     int new_capacity;
@@ -42,24 +58,24 @@ static int ensure_capacity_locked(int needed) {
 
 void event_log_store_clear(void) {
     event_store_lock_init();
-    EnterCriticalSection(&store_lock);
+    STORE_LOCK();
     event_count = 0;
     next_event_id = 1;
-    LeaveCriticalSection(&store_lock);
+    STORE_UNLOCK();
 }
 
 int event_log_store_append(const EventLogEntry *entry) {
     int id = 0;
     event_store_lock_init();
     if (!entry) return 0;
-    EnterCriticalSection(&store_lock);
+    STORE_LOCK();
     if (ensure_capacity_locked(event_count + 1)) {
         id = next_event_id++;
         events[event_count].event_id = id;
         events[event_count].entry = *entry;
         event_count++;
     }
-    LeaveCriticalSection(&store_lock);
+    STORE_UNLOCK();
     return id;
 }
 
@@ -68,10 +84,10 @@ int event_log_store_increment_repeat(int event_id) {
     int ok = 0;
     event_store_lock_init();
     if (event_id <= 0) return 0;
-    EnterCriticalSection(&store_lock);
+    STORE_LOCK();
     if (event_id <= event_count && events[event_id - 1].event_id == event_id) {
         events[event_id - 1].entry.repeat_count++;
-        LeaveCriticalSection(&store_lock);
+        STORE_UNLOCK();
         return 1;
     }
     for (i = event_count - 1; i >= 0; i--) {
@@ -80,16 +96,16 @@ int event_log_store_increment_repeat(int event_id) {
         ok = 1;
         break;
     }
-    LeaveCriticalSection(&store_lock);
+    STORE_UNLOCK();
     return ok;
 }
 
 int event_log_store_count(void) {
     int count;
     event_store_lock_init();
-    EnterCriticalSection(&store_lock);
+    STORE_LOCK();
     count = event_count;
-    LeaveCriticalSection(&store_lock);
+    STORE_UNLOCK();
     return count;
 }
 
@@ -97,10 +113,10 @@ int event_log_store_get_newest(int index, EventLogEntry *out) {
     int pos;
     event_store_lock_init();
     if (!out || index < 0) return 0;
-    EnterCriticalSection(&store_lock);
+    STORE_LOCK();
     pos = event_count - 1 - index;
     if (pos >= 0 && pos < event_count) *out = events[pos].entry;
-    LeaveCriticalSection(&store_lock);
+    STORE_UNLOCK();
     return pos >= 0 && pos < event_count;
 }
 
@@ -108,10 +124,10 @@ int event_log_store_get_oldest(int index, EventLogEntry *out) {
     int ok;
     event_store_lock_init();
     if (!out || index < 0) return 0;
-    EnterCriticalSection(&store_lock);
+    STORE_LOCK();
     ok = index < event_count;
     if (ok) *out = events[index].entry;
-    LeaveCriticalSection(&store_lock);
+    STORE_UNLOCK();
     return ok;
 }
 
@@ -120,10 +136,10 @@ int event_log_store_get_by_id(int event_id, EventLogEntry *out) {
     int ok = 0;
     event_store_lock_init();
     if (!out || event_id <= 0) return 0;
-    EnterCriticalSection(&store_lock);
+    STORE_LOCK();
     if (event_id <= event_count && events[event_id - 1].event_id == event_id) {
         *out = events[event_id - 1].entry;
-        LeaveCriticalSection(&store_lock);
+        STORE_UNLOCK();
         return 1;
     }
     for (i = event_count - 1; i >= 0; i--) {
@@ -132,6 +148,6 @@ int event_log_store_get_by_id(int event_id, EventLogEntry *out) {
         ok = 1;
         break;
     }
-    LeaveCriticalSection(&store_lock);
+    STORE_UNLOCK();
     return ok;
 }

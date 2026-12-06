@@ -1,13 +1,22 @@
 #include "sim/decision_snapshot_cache.h"
 
 #include "core/game_state.h"
+#include "platform/platform_atomic.h"
+#include "platform/platform_types.h"
 #include "sim/territory_integrity.h"
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
+#ifndef _WIN32
+#include <time.h>
+#endif
+
+#ifdef _WIN32
+typedef LARGE_INTEGER DecisionCacheTick;
+#else
+typedef struct timespec DecisionCacheTick;
+#endif
 
 typedef struct {
     int valid;
@@ -38,7 +47,9 @@ static uint64_t published_revision_counter;
 static unsigned char dirty_notices[MAX_CIVS];
 static int dirty_notice_all;
 static int dirty_notice_count;
+#ifdef _WIN32
 static int64_t qpc_frequency;
+#endif
 static int64_t last_slice_us;
 static int last_slice_count;
 static uint64_t process_total_calculation_count;
@@ -47,7 +58,7 @@ static int cancellation_count;
 static int uid_mismatch_count;
 
 static int current_published_index(void) {
-    return (int)InterlockedCompareExchange(&published_index, 0, 0);
+    return (int)platform_atomic_compare_exchange(&published_index, 0, 0);
 }
 
 static uint64_t next_revision(uint64_t current) {
@@ -55,7 +66,8 @@ static uint64_t next_revision(uint64_t current) {
     return current == 0 ? UINT64_C(1) : current;
 }
 
-static int64_t elapsed_us(LARGE_INTEGER start) {
+static int64_t elapsed_us(DecisionCacheTick start) {
+#ifdef _WIN32
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     if (qpc_frequency <= 0) {
@@ -64,6 +76,12 @@ static int64_t elapsed_us(LARGE_INTEGER start) {
         qpc_frequency = frequency.QuadPart > 0 ? frequency.QuadPart : 1;
     }
     return (now.QuadPart - start.QuadPart) * INT64_C(1000000) / qpc_frequency;
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return ((int64_t)now.tv_sec - (int64_t)start.tv_sec) * INT64_C(1000000) +
+           ((int64_t)now.tv_nsec - (int64_t)start.tv_nsec) / INT64_C(1000);
+#endif
 }
 
 static void bind_entry_strings(DecisionSnapshotCacheEntry *entry) {
@@ -140,7 +158,7 @@ static void restart_building_generation(void) {
 static void publish_building_generation(void) {
     DecisionSnapshotGeneration *generation = &generations[building_index];
     published_revision_counter = generation->revision;
-    InterlockedExchange(&published_index, (LONG)building_index);
+    platform_atomic_exchange(&published_index, (LONG)building_index);
     building_active = 0;
     clear_dirty_notices();
 }
@@ -151,7 +169,7 @@ void decision_snapshot_cache_reset(void) {
     clear_dirty_notices();
     published_revision_counter = next;
     generations[0].revision = next;
-    InterlockedExchange(&published_index, 0);
+    platform_atomic_exchange(&published_index, 0);
     building_index = 1;
     building_active = 0;
     last_slice_us = 0;
@@ -167,12 +185,16 @@ void decision_snapshot_cache_begin_generation(void) {
 }
 
 int decision_snapshot_cache_service_slice(void) {
-    LARGE_INTEGER start;
+    DecisionCacheTick start;
     int integrity_batch = 0;
     int updated = 0;
     int complete = 0;
 
+#ifdef _WIN32
     QueryPerformanceCounter(&start);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &start);
+#endif
     if (!building_active) {
         if (pending_dirty_count() > 0) capture_building_generation();
         else {

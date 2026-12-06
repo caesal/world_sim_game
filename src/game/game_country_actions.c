@@ -12,6 +12,7 @@
 #include "sim/maritime.h"
 #include "sim/ports.h"
 #include "sim/regions.h"
+#include "sim/simulation.h"
 
 int game_request_trigger_civil_unrest(int civ_id) {
     int collapsed;

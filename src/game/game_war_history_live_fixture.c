@@ -1,5 +1,7 @@
 #include "game/game_war_history_live_fixture.h"
 
+#ifdef _WIN32
+
 #include "core/game_types.h"
 #include "io/map_save.h"
 #include "sim/diplomacy.h"
@@ -275,3 +277,27 @@ void game_war_history_live_fixture_after_worldgen(HWND hwnd) {
     war_history_live_fixture_save_reload_ok = 1;
     war_history_live_fixture_status = 1;
 }
+
+#else
+
+int war_history_live_fixture_status;
+int war_history_live_fixture_selected_civ = -1;
+int war_history_live_fixture_opponent_civ = -1;
+int war_history_live_fixture_requested_count;
+int war_history_live_fixture_history_count;
+int war_history_live_fixture_actual_cession;
+int war_history_live_fixture_actual_indemnity;
+int war_history_live_fixture_save_reload_ok;
+int war_history_live_fixture_active_war_ok;
+int war_history_live_fixture_map_version;
+uint64_t war_history_live_fixture_revision_before_save;
+uint64_t war_history_live_fixture_revision_after_load;
+uint64_t war_history_live_fixture_active_serial_before_save;
+uint64_t war_history_live_fixture_active_serial_after_load;
+
+void game_war_history_live_fixture_after_worldgen(HWND hwnd) {
+    (void)hwnd;
+    war_history_live_fixture_status = 0;
+}
+
+#endif

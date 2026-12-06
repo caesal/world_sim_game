@@ -1,6 +1,6 @@
 #include "load_progress.h"
 
-#include <windows.h>
+#include "platform/platform_types.h"
 #include <stdio.h>
 #include <string.h>
 

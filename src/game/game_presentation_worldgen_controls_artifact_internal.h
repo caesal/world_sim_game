@@ -4,7 +4,7 @@
 #include "game/game_presentation_worldgen_controls_probe_internal.h"
 
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "platform/platform_types.h"
 
 #include <stdint.h>
 

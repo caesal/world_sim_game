@@ -1,7 +1,7 @@
 #ifndef WORLD_SIM_WORLDGEN_UI_SURFACE_CACHE_H
 #define WORLD_SIM_WORLDGEN_UI_SURFACE_CACHE_H
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 typedef int (*WorldgenUiSurfaceRender)(HDC hdc, int width, int height,
                                        void *context);

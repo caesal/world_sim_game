@@ -3,6 +3,7 @@
 #include "core/game_state.h"
 #include "core/worldgen_attempt.h"
 #include "core/worldgen_fault_injection.h"
+#include "platform/platform_types.h"
 #include "world/mountain_gen.h"
 #include "world/river_path_validation.h"
 #include "world/river_presentation_state.h"

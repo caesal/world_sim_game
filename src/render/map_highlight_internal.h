@@ -4,7 +4,7 @@
 #include "core/render_snapshot.h"
 #include "render/render_map_internal.h"
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 #define HIGHLIGHT_REQUEST_MAX (MAX_CIVS + 3)
 #define HIGHLIGHT_EDGE_SEGMENT_MAX 24000

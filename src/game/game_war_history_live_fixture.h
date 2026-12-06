@@ -1,7 +1,7 @@
 #ifndef WORLD_SIM_GAME_WAR_HISTORY_LIVE_FIXTURE_H
 #define WORLD_SIM_GAME_WAR_HISTORY_LIVE_FIXTURE_H
 
-#include <windows.h>
+#include "platform/platform_types.h"
 #include <stdint.h>
 
 extern int war_history_live_fixture_status;

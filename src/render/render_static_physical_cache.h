@@ -2,7 +2,7 @@
 #define WORLD_SIM_RENDER_STATIC_PHYSICAL_CACHE_H
 
 #include <stdint.h>
-#include <windows.h>
+#include "platform/platform_types.h"
 
 #include "core/render_snapshot.h"
 #include "render/map_display_policy.h"

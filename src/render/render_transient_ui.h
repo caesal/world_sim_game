@@ -2,7 +2,7 @@
 #define WORLD_SIM_RENDER_TRANSIENT_UI_H
 
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "platform/platform_types.h"
 
 int render_transient_ui_prepare(HDC hdc, RECT client, int progress_active);
 int render_transient_ui_has_visible(int progress_active);

@@ -3,6 +3,8 @@
 #include "world/river_lakes.h"
 #include "world/river_routing.h"
 
+#include <stddef.h>
+
 static int in_bounds(const RiverGenerationState *state, int x, int y) {
     return x >= 0 && x < state->input.width && y >= 0 && y < state->input.height;
 }

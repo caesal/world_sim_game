@@ -1,7 +1,7 @@
 #ifndef WORLD_SIM_RENDER_OCEAN_MOTIFS_H
 #define WORLD_SIM_RENDER_OCEAN_MOTIFS_H
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 enum {
     OCEAN_MOTIF_WAVE = 0,

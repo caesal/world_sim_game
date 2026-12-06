@@ -3,7 +3,7 @@
 
 #include "core/render_snapshot.h"
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 typedef enum {
     PANEL_CACHE_COLLAPSED,

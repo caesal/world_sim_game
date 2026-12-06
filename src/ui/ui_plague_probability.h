@@ -3,7 +3,7 @@
 
 #include "sim/plague_types.h"
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 typedef struct {
     RECT label;

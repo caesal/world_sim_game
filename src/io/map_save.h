@@ -1,7 +1,7 @@
 #ifndef WORLD_SIM_MAP_SAVE_H
 #define WORLD_SIM_MAP_SAVE_H
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 int ensure_map_save_folder(void);
 int map_save_current_version(void);

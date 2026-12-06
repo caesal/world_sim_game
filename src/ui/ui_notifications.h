@@ -2,7 +2,7 @@
 #define WORLD_SIM_UI_NOTIFICATIONS_H
 
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "platform/platform_types.h"
 
 #define UI_NOTIFICATION_MAX 6
 #define UI_NOTIFICATION_TEXT 160

@@ -4,7 +4,7 @@
 #include "core/render_snapshot.h"
 #include "ui/ui_types.h"
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 int render_dynamic_route_overlay_draw(HDC hdc, RECT client, MapLayout layout,
                                       const RenderSnapshot *snapshot, int display,

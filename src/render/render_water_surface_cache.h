@@ -6,7 +6,7 @@
 #include "ui/ui_types.h"
 
 #include <stdint.h>
-#include <windows.h>
+#include "platform/platform_types.h"
 
 typedef struct {
     int rebuilds;

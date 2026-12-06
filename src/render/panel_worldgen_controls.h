@@ -3,7 +3,7 @@
 
 #include "ui/ui_clay_theme.h"
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 typedef struct {
     int hovered;

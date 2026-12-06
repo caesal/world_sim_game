@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+
 #define OCEAN_MOTIF_ASSET_MAX 32
 #define OCEAN_ASSET_BASE "assets\\ocean_decoration_reference\\"
 #define OCEAN_TEXTURE_PATH OCEAN_ASSET_BASE "ocean_texture_reference.png"
@@ -404,3 +406,70 @@ void ocean_assets_reset_debug(void) {
     memset(&ocean_asset_debug_stats, 0,
            sizeof(ocean_asset_debug_stats));
 }
+
+#else
+
+OceanAssetDebugStats ocean_asset_debug_stats;
+
+static const OceanMotifAssetInfo fallback_motif = {
+    "fallback", 96, 80, 96, 80, 6, 72, 1, 1, 1, 1
+};
+
+static int fill_fallback(HDC hdc, RECT rect, COLORREF color) {
+    HBRUSH brush = CreateSolidBrush(color);
+    if (!brush) return 0;
+    FillRect(hdc, &rect, brush);
+    DeleteObject((HGDIOBJ)brush);
+    return 1;
+}
+
+int ocean_assets_draw_texture(HDC hdc, RECT rect) {
+    ocean_asset_debug_stats.texture_raster_calls++;
+    return fill_fallback(hdc, rect, RGB(42, 92, 142));
+}
+int ocean_assets_draw_texture_tiled(HDC hdc, RECT rect, int tile_px) {
+    (void)tile_px;
+    return ocean_assets_draw_texture(hdc, rect);
+}
+int ocean_assets_draw_texture_tiled_loaded(HDC hdc, RECT rect, int tile_px) {
+    (void)tile_px;
+    return ocean_assets_draw_texture(hdc, rect);
+}
+int ocean_assets_texture_tile_px(void) { return 760; }
+int ocean_assets_texture_ready(void) { return 0; }
+int ocean_assets_texture_loaded(void) { return 0; }
+int ocean_assets_manifest_loaded(void) { return 0; }
+int ocean_assets_motif_count(void) { return 0; }
+int ocean_assets_motif_count_loaded(void) { return 0; }
+const OceanMotifAssetInfo *ocean_assets_motif_info(int index) {
+    return index == 0 ? &fallback_motif : NULL;
+}
+const OceanMotifAssetInfo *ocean_assets_motif_info_loaded(int index) {
+    return index == 0 ? &fallback_motif : NULL;
+}
+int ocean_assets_motifs_ready(void) { return 0; }
+int ocean_assets_motifs_loaded(void) { return 0; }
+int ocean_assets_draw_motif(HDC hdc, int index, RECT dst) {
+    (void)index;
+    ocean_asset_debug_stats.motif_draw_calls++;
+    return fill_fallback(hdc, dst, RGB(78, 132, 168));
+}
+int ocean_assets_draw_motif_layer(uint32_t *pixels, int width, int height,
+                                  const OceanMotifRasterItem *items, int count) {
+    (void)pixels;
+    (void)width;
+    (void)height;
+    (void)items;
+    (void)count;
+    ocean_asset_debug_stats.motif_draw_failures++;
+    return 0;
+}
+unsigned int ocean_assets_motif_identity(void) { return 0; }
+OceanAssetDebugStats ocean_assets_debug_stats(void) {
+    return ocean_asset_debug_stats;
+}
+void ocean_assets_reset_debug(void) {
+    memset(&ocean_asset_debug_stats, 0, sizeof(ocean_asset_debug_stats));
+}
+
+#endif

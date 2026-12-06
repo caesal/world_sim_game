@@ -7,7 +7,7 @@
 #include "sim/war_desire.h"
 
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "platform/platform_types.h"
 
 static int diplomacy_year_last_ms = 0;
 static int diplomacy_year_peak_ms = 0;

@@ -3,7 +3,7 @@
 
 #include "core/render_snapshot.h"
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 void panel_view_model_cache_draw(HDC hdc, RECT client);
 void panel_view_model_cache_invalidate(void);

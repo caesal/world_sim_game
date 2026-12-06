@@ -3,7 +3,7 @@
 
 #include "render/icons.h"
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 void panel_map_legend_draw_glyph_item(HDC hdc, int x, int y, IconId icon,
                                       int harbor, int capital,

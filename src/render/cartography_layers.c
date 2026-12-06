@@ -9,6 +9,8 @@
 #include "sim/regions.h"
 #include "world/terrain_query.h"
 
+#include <string.h>
+
 typedef struct {
     HDC dc;
     HBITMAP bitmap;

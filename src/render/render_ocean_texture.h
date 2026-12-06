@@ -3,7 +3,7 @@
 
 #include "render/render_layer_cache.h"
 #include <stdint.h>
-#include <windows.h>
+#include "platform/platform_types.h"
 
 typedef struct {
     uint64_t ensure_calls;

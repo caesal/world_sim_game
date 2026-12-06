@@ -4,7 +4,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
+#include "platform/platform_types.h"
 
 #include "ui/ui_worldgen_control_state.h"
 #include "ui/ui_worldgen_panel_layout.h"

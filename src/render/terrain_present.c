@@ -6,6 +6,8 @@
 #include "render/map_ownership_surface.h"
 #include "render/render_static_map_surface.h"
 
+#include <string.h>
+
 typedef struct {
     HDC dc;
     HBITMAP bitmap;

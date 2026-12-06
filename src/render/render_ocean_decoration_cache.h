@@ -2,7 +2,7 @@
 #define WORLD_SIM_RENDER_OCEAN_DECORATION_CACHE_H
 
 #include <stdint.h>
-#include <windows.h>
+#include "platform/platform_types.h"
 
 typedef enum {
     OCEAN_DECORATION_LAYER_EXTERIOR = 0,

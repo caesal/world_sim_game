@@ -2,7 +2,7 @@
 #define WORLD_SIM_UI_WORLD_ANNOUNCEMENT_H
 
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "platform/platform_types.h"
 
 int ui_world_announcement_handle_click(HWND hwnd, RECT client, int x, int y);
 void ui_world_announcement_update_hover(HWND hwnd, RECT client, int x, int y);

@@ -17,7 +17,7 @@
 #include "sim/world_announcement_plague.h"
 
 #include <string.h>
-#include <windows.h>
+#include "platform/platform_types.h"
 
 enum {
     PLAGUE_ENGINE_INIT = 0,

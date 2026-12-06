@@ -448,7 +448,6 @@ static void merge_small_islands(int min_size) {
         last_merge_count++;
     }
 }
-
 void regions_shape_refine(int target_size) {
     RegionSizeBand band = regions_size_band(target_size);
     int pass; last_merge_count = 0;

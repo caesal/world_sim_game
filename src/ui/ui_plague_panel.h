@@ -1,7 +1,7 @@
 #ifndef WORLD_SIM_UI_PLAGUE_PANEL_H
 #define WORLD_SIM_UI_PLAGUE_PANEL_H
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 #define UI_PLAGUE_IMPACT_PAGE_SIZE 6
 #define UI_PLAGUE_CITY_TOP_COUNT 5

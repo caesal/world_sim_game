@@ -2,7 +2,7 @@
 #define WORLD_SIM_RENDER_OCEAN_ASSETS_H
 
 #include <stdint.h>
-#include <windows.h>
+#include "platform/platform_types.h"
 
 typedef struct {
     const char *id;

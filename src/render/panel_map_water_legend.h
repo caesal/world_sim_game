@@ -2,7 +2,7 @@
 #define WORLD_SIM_PANEL_MAP_WATER_LEGEND_H
 
 #include <stdint.h>
-#include <windows.h>
+#include "platform/platform_types.h"
 
 typedef struct {
     int ready;

@@ -1,7 +1,7 @@
 #ifndef WORLD_SIM_SEA_LANE_DASH_CACHE_H
 #define WORLD_SIM_SEA_LANE_DASH_CACHE_H
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 #include "core/value_types.h"
 #include "sim/route_potential.h"

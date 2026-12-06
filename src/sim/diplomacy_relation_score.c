@@ -7,7 +7,8 @@
 #include "sim/war.h"
 
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "platform/platform_types.h"
+#include <stdlib.h>
 #include <string.h>
 
 static DiplomacyRelationBreakdown breakdowns[MAX_CIVS][MAX_CIVS];

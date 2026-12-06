@@ -2,7 +2,7 @@
 #define WORLD_SIM_WIND_RENDER_H
 
 #include <stdint.h>
-#include <windows.h>
+#include "platform/platform_types.h"
 
 #include "core/render_snapshot.h"
 #include "ui/ui_layout.h"

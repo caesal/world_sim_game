@@ -1,7 +1,7 @@
 #ifndef WORLD_SIM_PANEL_ALLIANCE_H
 #define WORLD_SIM_PANEL_ALLIANCE_H
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 #define ALLIANCE_PANEL_HIT_NONE -1
 #define ALLIANCE_PANEL_HIT_BACK_TO_LIST -2

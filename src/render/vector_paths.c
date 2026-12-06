@@ -4,6 +4,8 @@
 #include "render/render_common.h"
 #include "world/terrain_query.h"
 
+#include <stdlib.h>
+
 #define MAX_SEGMENTS (MAX_MAP_W * MAX_MAP_H * 2)
 #define MAX_GRID_POINTS ((MAX_MAP_W + 1) * (MAX_MAP_H + 1))
 #define MAX_POLY_POINTS 4096

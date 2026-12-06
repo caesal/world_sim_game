@@ -6,6 +6,7 @@
 #include "ui/ui_clay_theme.h"
 #include "ui/ui_types.h"
 
+#include <limits.h>
 #include <stdio.h>
 
 static COLORREF size_color(PlagueSize size) {

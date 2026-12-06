@@ -3,7 +3,7 @@
 
 #include "core/render_snapshot.h"
 #include "render/map_ownership_surface.h"
-#include <windows.h>
+#include "platform/platform_types.h"
 
 #define MAP_COUNTRY_FILL_ALPHA 136
 #define MAP_ALLIANCE_INDEPENDENT_FILL_ALPHA 136

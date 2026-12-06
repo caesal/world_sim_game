@@ -4,7 +4,7 @@
 #include "sim/plague_types.h"
 
 #include <stdint.h>
-#include <windows.h>
+#include "platform/platform_types.h"
 
 typedef enum {
     PLAGUE_CHART_TYPE = 0,

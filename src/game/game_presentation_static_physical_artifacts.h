@@ -2,7 +2,7 @@
 #define WORLD_SIM_GAME_PRESENTATION_STATIC_PHYSICAL_ARTIFACTS_H
 
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "platform/platform_types.h"
 
 #include <stddef.h>
 #include <stdint.h>

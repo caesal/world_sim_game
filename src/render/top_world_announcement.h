@@ -4,7 +4,7 @@
 #include "core/value_types.h"
 
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "platform/platform_types.h"
 
 typedef struct {
     int active;

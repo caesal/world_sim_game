@@ -1,7 +1,7 @@
 #ifndef WORLD_SIM_UI_PRESSED_STATE_H
 #define WORLD_SIM_UI_PRESSED_STATE_H
 
-#include <windows.h>
+#include "platform/platform_types.h"
 
 typedef enum {
     UI_PRESSED_NONE = 0,

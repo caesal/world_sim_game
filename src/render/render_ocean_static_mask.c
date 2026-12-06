@@ -1,9 +1,9 @@
 #include "render/render_ocean_static_mask.h"
 
+#include "platform/platform_types.h"
 #include "render/render_water_coverage.h"
 
 #include <string.h>
-#include <windows.h>
 
 RenderOceanStaticMaskStats ocean_static_mask_debug_stats;
 

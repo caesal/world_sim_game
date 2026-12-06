@@ -1,7 +1,11 @@
 #include "core/world_announcement_store.h"
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <pthread.h>
+#endif
 
 #include <stdlib.h>
 
@@ -12,6 +16,8 @@ static int event_count;
 static int event_capacity;
 static int event_start;
 static int total_entries;
+
+#ifdef _WIN32
 static CRITICAL_SECTION store_lock;
 static INIT_ONCE store_lock_once = INIT_ONCE_STATIC_INIT;
 
@@ -26,6 +32,16 @@ static BOOL CALLBACK init_lock_once(PINIT_ONCE once, PVOID param, PVOID *context
 static void init_lock(void) {
     InitOnceExecuteOnce(&store_lock_once, init_lock_once, NULL, NULL);
 }
+#define STORE_LOCK() EnterCriticalSection(&store_lock)
+#define STORE_UNLOCK() LeaveCriticalSection(&store_lock)
+#else
+static pthread_mutex_t store_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void init_lock(void) {
+}
+#define STORE_LOCK() pthread_mutex_lock(&store_lock)
+#define STORE_UNLOCK() pthread_mutex_unlock(&store_lock)
+#endif
 
 static int ensure_capacity_locked(void) {
     if (event_capacity == WORLD_ANNOUNCEMENT_STORE_CAP) return 1;
@@ -37,11 +53,11 @@ static int ensure_capacity_locked(void) {
 
 void world_announcement_store_clear(void) {
     init_lock();
-    EnterCriticalSection(&store_lock);
+    STORE_LOCK();
     event_count = 0;
     event_start = 0;
     total_entries = 0;
-    LeaveCriticalSection(&store_lock);
+    STORE_UNLOCK();
 }
 
 int world_announcement_store_append(const WorldAnnouncementEvent *event) {
@@ -50,7 +66,7 @@ int world_announcement_store_append(const WorldAnnouncementEvent *event) {
     int ok = 0;
     if (!event || event->event_id <= 0) return 0;
     init_lock();
-    EnterCriticalSection(&store_lock);
+    STORE_LOCK();
     for (i = event_count - 1; i >= 0; i--) {
         int same_plague_source;
         index = (event_start + i) % WORLD_ANNOUNCEMENT_STORE_CAP;
@@ -73,25 +89,25 @@ int world_announcement_store_append(const WorldAnnouncementEvent *event) {
         total_entries++;
         ok = 1;
     }
-    LeaveCriticalSection(&store_lock);
+    STORE_UNLOCK();
     return ok;
 }
 
 int world_announcement_store_count(void) {
     int count;
     init_lock();
-    EnterCriticalSection(&store_lock);
+    STORE_LOCK();
     count = event_count;
-    LeaveCriticalSection(&store_lock);
+    STORE_UNLOCK();
     return count;
 }
 
 int world_announcement_store_total_entries(void) {
     int total;
     init_lock();
-    EnterCriticalSection(&store_lock);
+    STORE_LOCK();
     total = total_entries;
-    LeaveCriticalSection(&store_lock);
+    STORE_UNLOCK();
     return total;
 }
 
@@ -101,13 +117,13 @@ int world_announcement_store_copy_newest(WorldAnnouncementEvent *out, int max_ev
     int i;
     if (!out || max_events <= 0) return 0;
     init_lock();
-    EnterCriticalSection(&store_lock);
+    STORE_LOCK();
     count = event_count < max_events ? event_count : max_events;
     start = event_count - count;
     for (i = 0; i < count; i++) {
         out[i] = events[(event_start + start + i) % WORLD_ANNOUNCEMENT_STORE_CAP];
     }
-    LeaveCriticalSection(&store_lock);
+    STORE_UNLOCK();
     return count;
 }
 
@@ -118,7 +134,7 @@ int world_announcement_store_copy_newest_stream(WorldAnnouncementStreamEntry *ou
     int i;
     if (!out || max_events <= 0) return 0;
     init_lock();
-    EnterCriticalSection(&store_lock);
+    STORE_LOCK();
     count = event_count < max_events ? event_count : max_events;
     start = event_count - count;
     for (i = 0; i < count; i++) {
@@ -130,7 +146,7 @@ int world_announcement_store_copy_newest_stream(WorldAnnouncementStreamEntry *ou
         out[i].year = event->year;
         out[i].month = event->month;
     }
-    LeaveCriticalSection(&store_lock);
+    STORE_UNLOCK();
     return count;
 }
 
@@ -139,7 +155,7 @@ int world_announcement_store_get_by_event_id(int event_id, WorldAnnouncementEven
     int ok = 0;
     if (!out || event_id <= 0) return 0;
     init_lock();
-    EnterCriticalSection(&store_lock);
+    STORE_LOCK();
     for (i = event_count - 1; i >= 0; i--) {
         int index = (event_start + i) % WORLD_ANNOUNCEMENT_STORE_CAP;
         if (events[index].event_id != event_id) continue;
@@ -147,6 +163,6 @@ int world_announcement_store_get_by_event_id(int event_id, WorldAnnouncementEven
         ok = 1;
         break;
     }
-    LeaveCriticalSection(&store_lock);
+    STORE_UNLOCK();
     return ok;
 }

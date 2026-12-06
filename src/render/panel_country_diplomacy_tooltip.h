@@ -2,7 +2,7 @@
 #define WORLD_SIM_PANEL_COUNTRY_DIPLOMACY_TOOLTIP_H
 
 #define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "platform/platform_types.h"
 #include <stddef.h>
 
 #define SCORE_TOOLTIP_SCOPE_NONE 0

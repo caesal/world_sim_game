@@ -2,7 +2,7 @@
 #define WORLD_SIM_UI_PLAGUE_FOG_H
 
 #include <stdint.h>
-#include <windows.h>
+#include "platform/platform_types.h"
 
 #define PLAGUE_FOG_DEFAULT_PERCENT 50
 
